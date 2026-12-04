@@ -765,7 +765,7 @@ static size_t tegra_pinctrl_get_bank_size(struct device *dev,
 	return resource_size(res) / 4;
 }
 
-static int tegra_pinctrl_suspend(struct device *dev)
+int tegra_pinctrl_suspend(struct device *dev)
 {
 	struct tegra_pmx *pmx = dev_get_drvdata(dev);
 	u32 *backup_regs = pmx->backup_regs;
@@ -783,7 +783,7 @@ static int tegra_pinctrl_suspend(struct device *dev)
 	return pinctrl_force_sleep(pmx->pctl);
 }
 
-static int tegra_pinctrl_resume(struct device *dev)
+int tegra_pinctrl_resume(struct device *dev)
 {
 	struct tegra_pmx *pmx = dev_get_drvdata(dev);
 	u32 *backup_regs = pmx->backup_regs;
