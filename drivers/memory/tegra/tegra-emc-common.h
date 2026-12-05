@@ -27,9 +27,11 @@ struct tegra_emc_rate_request {
 
 struct tegra_emc_rate_requests {
 	struct tegra_emc_rate_request requested_rate[TEGRA_EMC_RATE_TYPE_MAX];
-	/* Protects @requested_rate. */
+	/* Protects @requested_rate and @suspended. */
 	struct mutex rate_lock;
 	struct device *dev;
+	/* Requests are recorded but not applied while set. */
+	bool suspended;
 };
 
 void tegra_emc_rate_requests_init(struct tegra_emc_rate_requests *reqs,
@@ -42,5 +44,10 @@ int tegra_emc_set_min_rate(struct tegra_emc_rate_requests *reqs,
 int tegra_emc_set_max_rate(struct tegra_emc_rate_requests *reqs,
 			   unsigned long rate,
 			   enum tegra_emc_rate_request_type type);
+
+int tegra_emc_rate_requests_suspend(struct tegra_emc_rate_requests *reqs,
+				    unsigned long rate);
+
+int tegra_emc_rate_requests_resume(struct tegra_emc_rate_requests *reqs);
 
 #endif /* TEGRA_EMC_COMMON_H */
