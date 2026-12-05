@@ -58,6 +58,7 @@
 
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/pinctrl/pinctrl-tegra-io-pad.h>
+#include <dt-bindings/gpio/tegra-gpio.h>
 #include <dt-bindings/gpio/tegra186-gpio.h>
 #include <dt-bindings/gpio/tegra194-gpio.h>
 #include <dt-bindings/gpio/tegra234-gpio.h>
@@ -74,6 +75,7 @@
 #define  PMC_CNTRL_PWRREQ_POLARITY	BIT(8)
 #define  PMC_CNTRL_BLINK_EN		7
 #define  PMC_CNTRL_MAIN_RST		BIT(4)
+#define  PMC_CNTRL_LATCH_WAKEUPS	BIT(5)
 
 #define PMC_WAKE_MASK			0x0c
 #define PMC_WAKE_LEVEL			0x10
@@ -2468,6 +2470,172 @@ static int tegra210_pmc_irq_set_type(struct irq_data *data, unsigned int type)
 	return 0;
 }
 
+/*
+ * Registers in the 32 kHz domain of the PMC take two 32 kHz cycles to update
+ * after a write (as in NVIDIA's Tegra30 kernel).
+ */
+static void tegra_pmc_32k_writel(struct tegra_pmc *pmc, u32 value,
+				 unsigned long offset)
+{
+	tegra_pmc_writel(pmc, value, offset);
+	udelay(130);
+}
+
+/*
+ * The second set of wake registers, on the SoCs with more than 32 wake events,
+ * has the layout of the first.
+ */
+static unsigned long tegra20_pmc_wake_reg(unsigned long offset,
+					  unsigned int vector)
+{
+	return vector ? offset - PMC_WAKE_MASK + PMC_WAKE2_MASK : offset;
+}
+
+static int tegra20_pmc_irq_set_wake(struct irq_data *data, unsigned int on)
+{
+	struct tegra_pmc *pmc = irq_data_get_irq_chip_data(data);
+	unsigned long offset = tegra20_pmc_wake_reg(PMC_WAKE_MASK,
+						    data->hwirq / 32);
+	u32 value;
+
+	value = tegra_pmc_readl(pmc, offset);
+
+	if (on)
+		value |= BIT(data->hwirq % 32);
+	else
+		value &= ~BIT(data->hwirq % 32);
+
+	tegra_pmc_writel(pmc, value, offset);
+
+	/*
+	 * Events that have a parent interrupt need the wake setting there
+	 * too: the legacy interrupt controller keeps only the wake interrupts
+	 * unmasked during system suspend, and it is what wakes the CPU from
+	 * LP1.
+	 */
+	if (data->parent_data)
+		return irq_chip_set_wake_parent(data, on);
+
+	return 0;
+}
+
+static int tegra20_pmc_irq_set_type(struct irq_data *data, unsigned int type)
+{
+	struct tegra_pmc *pmc = irq_data_get_irq_chip_data(data);
+	unsigned long offset = tegra20_pmc_wake_reg(PMC_WAKE_LEVEL,
+						    data->hwirq / 32);
+	unsigned int bit = data->hwirq % 32;
+	u32 value;
+
+	value = tegra_pmc_readl(pmc, offset);
+
+	switch (type) {
+	case IRQ_TYPE_EDGE_RISING:
+	case IRQ_TYPE_LEVEL_HIGH:
+		value |= BIT(bit);
+		break;
+
+	case IRQ_TYPE_EDGE_FALLING:
+	case IRQ_TYPE_LEVEL_LOW:
+		value &= ~BIT(bit);
+		break;
+
+	case IRQ_TYPE_EDGE_BOTH:
+		/* the level is chosen when the system suspends */
+		set_bit(data->hwirq, pmc->wake_type_dual_edge_map);
+		return 0;
+
+	default:
+		return -EINVAL;
+	}
+
+	clear_bit(data->hwirq, pmc->wake_type_dual_edge_map);
+	tegra_pmc_writel(pmc, value, offset);
+
+	return 0;
+}
+
+/*
+ * The PMC wakes the system on a level. For events that trigger on both edges,
+ * wake on the level opposite to the current one: latch the events that are
+ * asserted at the current wake level and flip their level.
+ */
+static int tegra20_pmc_wake_syscore_suspend(void *data)
+{
+	struct tegra_pmc *pmc = data;
+	unsigned int vectors = pmc->soc->max_wake_vectors;
+	u32 value, status[2], level[2];
+	unsigned long offset;
+	unsigned int i, bit;
+
+	for (i = 0; i < vectors; i++)
+		tegra_pmc_writel(pmc, 0, tegra20_pmc_wake_reg(PMC_SW_WAKE_STATUS, i));
+
+	value = tegra_pmc_readl(pmc, PMC_CNTRL);
+	tegra_pmc_32k_writel(pmc, value | PMC_CNTRL_LATCH_WAKEUPS, PMC_CNTRL);
+	tegra_pmc_32k_writel(pmc, value & ~PMC_CNTRL_LATCH_WAKEUPS, PMC_CNTRL);
+
+	for (i = 0; i < vectors; i++) {
+		status[i] = tegra_pmc_readl(pmc, tegra20_pmc_wake_reg(PMC_SW_WAKE_STATUS, i));
+		level[i] = tegra_pmc_readl(pmc, tegra20_pmc_wake_reg(PMC_WAKE_LEVEL, i));
+	}
+
+	for_each_set_bit(i, pmc->wake_type_dual_edge_map,
+			 pmc->soc->max_wake_events) {
+		bit = i % 32;
+
+		if (status[i / 32] & BIT(bit))
+			level[i / 32] ^= BIT(bit);
+	}
+
+	for (i = 0; i < vectors; i++) {
+		/* clear the wake status of events before the suspend */
+		offset = tegra20_pmc_wake_reg(PMC_WAKE_STATUS, i);
+		value = tegra_pmc_readl(pmc, offset);
+		tegra_pmc_32k_writel(pmc, value, offset);
+
+		offset = tegra20_pmc_wake_reg(PMC_WAKE_LEVEL, i);
+		tegra_pmc_32k_writel(pmc, level[i], offset);
+	}
+
+	return 0;
+}
+
+static void tegra20_pmc_wake_syscore_resume(void *data)
+{
+	struct tegra_pmc *pmc = data;
+	unsigned long offset;
+	u32 status[2];
+	unsigned int i;
+
+	for (i = 0; i < pmc->soc->max_wake_vectors; i++) {
+		offset = tegra20_pmc_wake_reg(PMC_WAKE_STATUS, i);
+		status[i] = tegra_pmc_readl(pmc, offset) &
+			    tegra_pmc_readl(pmc, tegra20_pmc_wake_reg(PMC_WAKE_MASK, i));
+		tegra_pmc_32k_writel(pmc, status[i], offset);
+	}
+
+	/*
+	 * LP0 resets the GPIO controller, which loses the edges of the GPIO
+	 * wake events: deliver their interrupts. Events with a parent
+	 * interrupt stay pending in the interrupt controller.
+	 */
+	for (i = 0; i < pmc->soc->num_wake_events; i++) {
+		const struct tegra_wake_event *event = &pmc->soc->wake_events[i];
+		u32 mask = BIT(event->id % 32);
+
+		if (!event->irq && (status[event->id / 32] & mask))
+			pmc->wake_status[event->id / 32] |= mask;
+	}
+
+	irq_work_queue(&pmc->wake_work);
+}
+
+static const struct syscore_ops tegra20_pmc_wake_syscore_ops = {
+	.suspend = tegra20_pmc_wake_syscore_suspend,
+	.resume = tegra20_pmc_wake_syscore_resume,
+};
+
 static void tegra186_pmc_set_wake_filters(struct tegra_pmc *pmc)
 {
 	u32 value;
@@ -3454,6 +3622,26 @@ static void tegra20_pmc_setup_irq_polarity(struct tegra_pmc *pmc,
 	tegra_pmc_writel(pmc, value, PMC_CNTRL);
 }
 
+static void tegra20_pmc_init_wake(struct tegra_pmc *pmc)
+{
+	tegra20_pmc_init(pmc);
+
+	/* only LP0 is woken by the PMC */
+	if (pmc->suspend_mode != TEGRA_SUSPEND_LP0)
+		return;
+
+	pmc->syscore.ops = &tegra20_pmc_wake_syscore_ops;
+	pmc->syscore.data = pmc;
+	register_syscore(&pmc->syscore);
+}
+
+/* the wake events of Tegra20, Tegra30 and Tegra114 that are not GPIOs */
+static const struct tegra_wake_event tegra20_wake_events[] = {
+	TEGRA_WAKE_IRQ("rtc", 16, 2),
+	TEGRA_WAKE_IRQ("kbc", 17, 85),
+	TEGRA_WAKE_IRQ("pmu", 18, 86),
+};
+
 static const struct tegra_pmc_soc tegra20_pmc_soc = {
 	.supports_core_domain = true,
 	.num_powergates = ARRAY_SIZE(tegra20_powergates),
@@ -3470,8 +3658,10 @@ static const struct tegra_pmc_soc tegra20_pmc_soc = {
 	.num_pin_descs = 0,
 	.pin_descs = NULL,
 	.regs = &tegra20_pmc_regs,
-	.init = tegra20_pmc_init,
+	.init = tegra20_pmc_init_wake,
 	.setup_irq_polarity = tegra20_pmc_setup_irq_polarity,
+	.irq_set_wake = tegra20_pmc_irq_set_wake,
+	.irq_set_type = tegra20_pmc_irq_set_type,
 	.powergate_set = tegra20_powergate_set,
 	.reset_sources = NULL,
 	.num_reset_sources = 0,
@@ -3482,6 +3672,10 @@ static const struct tegra_pmc_soc tegra20_pmc_soc = {
 	.has_blink_output = true,
 	.has_usb_sleepwalk = true,
 	.has_single_mmio_aperture = true,
+	.num_wake_events = ARRAY_SIZE(tegra20_wake_events),
+	.wake_events = tegra20_wake_events,
+	.max_wake_events = 32,
+	.max_wake_vectors = 1,
 };
 
 static const char * const tegra30_powergates[] = {
@@ -3532,8 +3726,10 @@ static const struct tegra_pmc_soc tegra30_pmc_soc = {
 	.num_pin_descs = 0,
 	.pin_descs = NULL,
 	.regs = &tegra20_pmc_regs,
-	.init = tegra20_pmc_init,
+	.init = tegra20_pmc_init_wake,
 	.setup_irq_polarity = tegra20_pmc_setup_irq_polarity,
+	.irq_set_wake = tegra20_pmc_irq_set_wake,
+	.irq_set_type = tegra20_pmc_irq_set_type,
 	.powergate_set = tegra20_powergate_set,
 	.reset_sources = tegra30_reset_sources,
 	.num_reset_sources = ARRAY_SIZE(tegra30_reset_sources),
@@ -3544,6 +3740,10 @@ static const struct tegra_pmc_soc tegra30_pmc_soc = {
 	.has_blink_output = true,
 	.has_usb_sleepwalk = true,
 	.has_single_mmio_aperture = true,
+	.num_wake_events = ARRAY_SIZE(tegra20_wake_events),
+	.wake_events = tegra20_wake_events,
+	.max_wake_events = 64,
+	.max_wake_vectors = 2,
 };
 
 static const char * const tegra114_powergates[] = {
@@ -3590,8 +3790,10 @@ static const struct tegra_pmc_soc tegra114_pmc_soc = {
 	.num_pin_descs = 0,
 	.pin_descs = NULL,
 	.regs = &tegra20_pmc_regs,
-	.init = tegra20_pmc_init,
+	.init = tegra20_pmc_init_wake,
 	.setup_irq_polarity = tegra20_pmc_setup_irq_polarity,
+	.irq_set_wake = tegra20_pmc_irq_set_wake,
+	.irq_set_type = tegra20_pmc_irq_set_type,
 	.powergate_set = tegra114_powergate_set,
 	.reset_sources = tegra30_reset_sources,
 	.num_reset_sources = ARRAY_SIZE(tegra30_reset_sources),
@@ -3602,6 +3804,10 @@ static const struct tegra_pmc_soc tegra114_pmc_soc = {
 	.has_blink_output = true,
 	.has_usb_sleepwalk = true,
 	.has_single_mmio_aperture = true,
+	.num_wake_events = ARRAY_SIZE(tegra20_wake_events),
+	.wake_events = tegra20_wake_events,
+	.max_wake_events = 64,
+	.max_wake_vectors = 2,
 };
 
 static const char * const tegra124_powergates[] = {
