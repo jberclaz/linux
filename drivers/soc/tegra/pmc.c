@@ -451,6 +451,8 @@ struct tegra_pmc_soc {
  * @cpu_pwr_good_en: CPU power good signal is enabled
  * @lp0_vec_phys: physical base address of the LP0 warm boot code
  * @lp0_vec_size: size of the LP0 warm boot code
+ * @lp0_vde_powered: VDE partition powered on for the LP0 wake, to power off on
+ *                   resume
  * @invert_irq: polarity of the PMU IRQ is inverted
  * @powergates_available: Bitmap of available power gates
  * @powergates_lock: mutex for power gate register access
@@ -494,6 +496,7 @@ struct tegra_pmc {
 	bool cpu_pwr_good_en;
 	u32 lp0_vec_phys;
 	u32 lp0_vec_size;
+	bool lp0_vde_powered;
 	bool invert_irq;
 
 	DECLARE_BITMAP(powergates_available, TEGRA_POWERGATE_MAX);
@@ -718,11 +721,24 @@ static int tegra_powergate_set(struct tegra_pmc *pmc, unsigned int id,
 	return err;
 }
 
+static u32 tegra_powergate_clamp_mask(unsigned int id)
+{
+	/*
+	 * Tegra 2 has a bug where PCIE and VDE clamping masks are
+	 * swapped relatively to the partition ids
+	 */
+	if (id == TEGRA_POWERGATE_VDEC)
+		return BIT(TEGRA_POWERGATE_PCIE);
+
+	if (id == TEGRA_POWERGATE_PCIE)
+		return BIT(TEGRA_POWERGATE_VDEC);
+
+	return BIT(id);
+}
+
 static int __tegra_powergate_remove_clamping(struct tegra_pmc *pmc,
 					     unsigned int id)
 {
-	u32 mask;
-
 	mutex_lock(&pmc->powergates_lock);
 
 	/*
@@ -736,18 +752,7 @@ static int __tegra_powergate_remove_clamping(struct tegra_pmc *pmc,
 		}
 	}
 
-	/*
-	 * Tegra 2 has a bug where PCIE and VDE clamping masks are
-	 * swapped relatively to the partition ids
-	 */
-	if (id == TEGRA_POWERGATE_VDEC)
-		mask = (1 << TEGRA_POWERGATE_PCIE);
-	else if (id == TEGRA_POWERGATE_PCIE)
-		mask = (1 << TEGRA_POWERGATE_VDEC);
-	else
-		mask = (1 << id);
-
-	tegra_pmc_writel(pmc, mask, REMOVE_CLAMPING);
+	tegra_pmc_writel(pmc, tegra_powergate_clamp_mask(id), REMOVE_CLAMPING);
 
 out:
 	mutex_unlock(&pmc->powergates_lock);
@@ -5418,6 +5423,46 @@ void tegra_pmc_set_suspend_mode(enum tegra_suspend_mode mode)
 	early_pmc->suspend_mode = mode;
 }
 
+/*
+ * On the LP0 wake the boot ROM loads the secure boot key into BSEV, in the VDE
+ * partition, without powering the partition on, and unlike a reset the wake
+ * does not power it on either. Power it on before entering LP0, as NVIDIA's
+ * kernels do. This runs with interrupts disabled after all the devices
+ * suspended, so the power domains do not change any more.
+ */
+static void tegra_pmc_lp0_power_up(struct tegra_pmc *pmc)
+{
+	unsigned int id = TEGRA_POWERGATE_VDEC;
+	bool status;
+	int err;
+
+	pmc->lp0_vde_powered = false;
+
+	if (tegra_powergate_state(pmc, id))
+		return;
+
+	tegra_pmc_writel(pmc, PWRGATE_TOGGLE_START | id, PWRGATE_TOGGLE);
+
+	err = read_poll_timeout_atomic(tegra_powergate_state, status, status,
+				       10, 100000, false, pmc, id);
+	if (WARN_ON(err))
+		return;
+
+	tegra_pmc_writel(pmc, tegra_powergate_clamp_mask(id), REMOVE_CLAMPING);
+	pmc->lp0_vde_powered = true;
+}
+
+/* power the VDE partition off again if tegra_pmc_lp0_power_up() powered it on */
+static void tegra_pmc_lp0_power_down(struct tegra_pmc *pmc)
+{
+	unsigned int id = TEGRA_POWERGATE_VDEC;
+
+	if (pmc->lp0_vde_powered && tegra_powergate_state(pmc, id))
+		tegra_pmc_writel(pmc, PWRGATE_TOGGLE_START | id, PWRGATE_TOGGLE);
+
+	pmc->lp0_vde_powered = false;
+}
+
 void tegra_pmc_enter_suspend_mode(enum tegra_suspend_mode mode)
 {
 	unsigned long long rate = 0;
@@ -5468,6 +5513,8 @@ void tegra_pmc_enter_suspend_mode(enum tegra_suspend_mode mode)
 	tegra_pmc_32k_writel(early_pmc, tegra_pmc_readl(early_pmc, PMC_SCRATCH0) |
 			     PMC_SCRATCH0_WARM_BOOT, PMC_SCRATCH0);
 
+	tegra_pmc_lp0_power_up(early_pmc);
+
 	/* latch the pad states to keep in deep power down */
 	tegra_pmc_writel(early_pmc, DPD_SAMPLE_ENABLE, DPD_SAMPLE);
 
@@ -5501,6 +5548,8 @@ void tegra_pmc_exit_suspend_mode(enum tegra_suspend_mode mode)
 	value = tegra_pmc_readl(early_pmc, PMC_CNTRL);
 	value &= ~(PMC_CNTRL_SIDE_EFFECT_LP0 | PMC_CNTRL_PWRREQ_OE);
 	tegra_pmc_writel(early_pmc, value, PMC_CNTRL);
+
+	tegra_pmc_lp0_power_down(early_pmc);
 }
 #endif /* CONFIG_PM_SLEEP */
 
