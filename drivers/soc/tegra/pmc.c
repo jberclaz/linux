@@ -72,6 +72,7 @@
 #define  PMC_CNTRL_SIDE_EFFECT_LP0	BIT(14) /* LP0 when CPU pwr gated */
 #define  PMC_CNTRL_SYSCLK_OE		BIT(11) /* system clock enable */
 #define  PMC_CNTRL_SYSCLK_POLARITY	BIT(10) /* sys clk polarity */
+#define  PMC_CNTRL_PWRREQ_OE		BIT(9)  /* core power request enable */
 #define  PMC_CNTRL_PWRREQ_POLARITY	BIT(8)
 #define  PMC_CNTRL_BLINK_EN		7
 #define  PMC_CNTRL_MAIN_RST		BIT(4)
@@ -87,6 +88,7 @@
 #define DPD_SAMPLE			0x020
 #define  DPD_SAMPLE_ENABLE		BIT(0)
 #define  DPD_SAMPLE_DISABLE		(0 << 0)
+#define PMC_DPD_ENABLE			0x024
 
 #define PWRGATE_TOGGLE			0x30
 #define  PWRGATE_TOGGLE_START		BIT(8)
@@ -117,6 +119,9 @@
 #define PMC_USB_DEBOUNCE_DEL		0xec
 #define PMC_USB_AO			0xf0
 
+#define PMC_SCRATCH0			0x050
+#define  PMC_SCRATCH0_WARM_BOOT		BIT(0)
+#define PMC_SCRATCH1			0x054
 #define PMC_SCRATCH37			0x130
 #define PMC_SCRATCH41			0x140
 
@@ -5425,6 +5430,8 @@ void tegra_pmc_enter_suspend_mode(enum tegra_suspend_mode mode)
 		break;
 
 	case TEGRA_SUSPEND_LP2:
+	case TEGRA_SUSPEND_LP0:
+		/* LP0 keeps the clocks running until the core is powered off */
 		rate = early_pmc->rate;
 		break;
 
@@ -5446,6 +5453,53 @@ void tegra_pmc_enter_suspend_mode(enum tegra_suspend_mode mode)
 	value = tegra_pmc_readl(early_pmc, PMC_CNTRL);
 	value &= ~PMC_CNTRL_SIDE_EFFECT_LP0;
 	value |= PMC_CNTRL_CPU_PWRREQ_OE;
+
+	if (mode != TEGRA_SUSPEND_LP0) {
+		tegra_pmc_writel(early_pmc, value, PMC_CNTRL);
+		return;
+	}
+
+	/*
+	 * On the wake the boot ROM restores SDRAM from the scratch registers
+	 * and runs the warm boot code at SCRATCH1, which starts CPU0 at the
+	 * resume address in SCRATCH41.
+	 */
+	tegra_pmc_32k_writel(early_pmc, early_pmc->lp0_vec_phys, PMC_SCRATCH1);
+	tegra_pmc_32k_writel(early_pmc, tegra_pmc_readl(early_pmc, PMC_SCRATCH0) |
+			     PMC_SCRATCH0_WARM_BOOT, PMC_SCRATCH0);
+
+	/* latch the pad states to keep in deep power down */
+	tegra_pmc_writel(early_pmc, DPD_SAMPLE_ENABLE, DPD_SAMPLE);
+
+	/* let the core power request switch the core supply off */
+	value |= PMC_CNTRL_PWRREQ_OE | PMC_CNTRL_SIDE_EFFECT_LP0;
+	tegra_pmc_32k_writel(early_pmc, value, PMC_CNTRL);
+}
+
+/**
+ * tegra_pmc_exit_suspend_mode() - undo the PMC setup of a suspend mode
+ * @mode: suspend mode that the system resumed from
+ */
+void tegra_pmc_exit_suspend_mode(enum tegra_suspend_mode mode)
+{
+	u32 value;
+
+	if (mode != TEGRA_SUSPEND_LP0)
+		return;
+
+	/*
+	 * The pads keep their latched states until the deep power down is
+	 * cleared, which also completes the deep sleep cycle (TRM).
+	 */
+	tegra_pmc_writel(early_pmc, 0, PMC_DPD_ENABLE);
+	tegra_pmc_writel(early_pmc, DPD_SAMPLE_DISABLE, DPD_SAMPLE);
+
+	value = tegra_pmc_readl(early_pmc, PMC_SCRATCH0);
+	tegra_pmc_32k_writel(early_pmc, value & ~PMC_SCRATCH0_WARM_BOOT,
+			     PMC_SCRATCH0);
+
+	value = tegra_pmc_readl(early_pmc, PMC_CNTRL);
+	value &= ~(PMC_CNTRL_SIDE_EFFECT_LP0 | PMC_CNTRL_PWRREQ_OE);
 	tegra_pmc_writel(early_pmc, value, PMC_CNTRL);
 }
 #endif /* CONFIG_PM_SLEEP */
