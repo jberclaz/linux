@@ -1209,6 +1209,25 @@ out:
 	return ret;
 }
 
+/*
+ * The PLL may come back enabled from the warm boot code after LP0, but the
+ * UTMIP PLL configuration that clk_pllu_enable() programs is lost with the
+ * core power domain.
+ */
+static void clk_pllu_restore_context(struct clk_hw *hw)
+{
+	struct clk_hw *parent = clk_hw_get_parent(hw);
+
+	if (!clk_pll_is_enabled(hw))
+		clk_pll_set_rate(hw, clk_hw_get_rate(hw),
+				 clk_hw_get_rate(parent));
+
+	if (__clk_get_enable_count(hw->clk))
+		clk_pllu_enable(hw);
+	else
+		clk_pll_disable(hw);
+}
+
 static const struct clk_ops tegra_clk_pllu_ops = {
 	.is_enabled = clk_pll_is_enabled,
 	.enable = clk_pllu_enable,
@@ -1216,6 +1235,7 @@ static const struct clk_ops tegra_clk_pllu_ops = {
 	.recalc_rate = clk_pll_recalc_rate,
 	.determine_rate = clk_pll_determine_rate,
 	.set_rate = clk_pll_set_rate,
+	.restore_context = clk_pllu_restore_context,
 };
 
 static int _pll_fixed_mdiv(struct tegra_clk_pll_params *pll_params,
