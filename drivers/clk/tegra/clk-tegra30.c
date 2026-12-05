@@ -365,7 +365,8 @@ static struct tegra_clk_pll_params pll_c_params __ro_after_init = {
 	.lock_delay = 300,
 	.freq_table = pll_c_freq_table,
 	.flags = TEGRA_PLL_HAS_CPCON | TEGRA_PLL_USE_LOCK |
-		 TEGRA_PLL_HAS_LOCK_ENABLE,
+		 TEGRA_PLL_HAS_LOCK_ENABLE |
+		 TEGRA_PLL_RESTORE_IF_CHANGED,
 };
 
 static struct div_nmp pllm_nmp = {
@@ -433,7 +434,8 @@ static struct tegra_clk_pll_params pll_a_params = {
 	.lock_delay = 300,
 	.freq_table = pll_a_freq_table,
 	.flags = TEGRA_PLL_HAS_CPCON | TEGRA_PLL_USE_LOCK |
-		 TEGRA_PLL_HAS_LOCK_ENABLE,
+		 TEGRA_PLL_HAS_LOCK_ENABLE |
+		 TEGRA_PLL_RESTORE_IF_CHANGED,
 };
 
 static struct tegra_clk_pll_params pll_d_params __ro_after_init = {
@@ -450,7 +452,8 @@ static struct tegra_clk_pll_params pll_d_params __ro_after_init = {
 	.lock_delay = 1000,
 	.freq_table = pll_d_freq_table,
 	.flags = TEGRA_PLL_HAS_CPCON | TEGRA_PLL_SET_LFCON |
-		 TEGRA_PLL_USE_LOCK | TEGRA_PLL_HAS_LOCK_ENABLE,
+		 TEGRA_PLL_USE_LOCK | TEGRA_PLL_HAS_LOCK_ENABLE |
+		 TEGRA_PLL_RESTORE_IF_CHANGED,
 };
 
 static struct tegra_clk_pll_params pll_d2_params __ro_after_init = {
@@ -467,7 +470,8 @@ static struct tegra_clk_pll_params pll_d2_params __ro_after_init = {
 	.lock_delay = 1000,
 	.freq_table = pll_d_freq_table,
 	.flags = TEGRA_PLL_HAS_CPCON | TEGRA_PLL_SET_LFCON |
-		 TEGRA_PLL_USE_LOCK | TEGRA_PLL_HAS_LOCK_ENABLE,
+		 TEGRA_PLL_USE_LOCK | TEGRA_PLL_HAS_LOCK_ENABLE |
+		 TEGRA_PLL_RESTORE_IF_CHANGED,
 };
 
 static struct tegra_clk_pll_params pll_u_params __ro_after_init = {
@@ -502,7 +506,8 @@ static struct tegra_clk_pll_params pll_x_params __ro_after_init = {
 	.lock_delay = 300,
 	.freq_table = pll_x_freq_table,
 	.flags = TEGRA_PLL_HAS_CPCON | TEGRA_PLL_SET_DCCON |
-		 TEGRA_PLL_USE_LOCK | TEGRA_PLL_HAS_LOCK_ENABLE,
+		 TEGRA_PLL_USE_LOCK | TEGRA_PLL_HAS_LOCK_ENABLE |
+		 TEGRA_PLL_RESTORE_IF_CHANGED,
 	.pre_rate_change = tegra_cclk_pre_pllx_rate_change,
 	.post_rate_change = tegra_cclk_post_pllx_rate_change,
 };
