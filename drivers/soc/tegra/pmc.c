@@ -57,6 +57,7 @@
 
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/pinctrl/pinctrl-tegra-io-pad.h>
+#include <dt-bindings/gpio/tegra-gpio.h>
 #include <dt-bindings/gpio/tegra186-gpio.h>
 #include <dt-bindings/gpio/tegra194-gpio.h>
 #include <dt-bindings/gpio/tegra234-gpio.h>
@@ -73,6 +74,7 @@
 #define  PMC_CNTRL_PWRREQ_POLARITY	BIT(8)
 #define  PMC_CNTRL_BLINK_EN		7
 #define  PMC_CNTRL_MAIN_RST		BIT(4)
+#define  PMC_CNTRL_LATCH_WAKEUPS	BIT(5)
 
 #define PMC_WAKE_MASK			0x0c
 #define PMC_WAKE_LEVEL			0x10
@@ -2457,6 +2459,134 @@ static int tegra210_pmc_irq_set_type(struct irq_data *data, unsigned int type)
 	return 0;
 }
 
+/*
+ * Registers in the 32 kHz domain of the PMC take two 32 kHz cycles to update
+ * after a write (as in NVIDIA's Tegra30 kernel).
+ */
+static void tegra_pmc_32k_writel(struct tegra_pmc *pmc, u32 value,
+				 unsigned long offset)
+{
+	tegra_pmc_writel(pmc, value, offset);
+	udelay(130);
+}
+
+static int tegra30_pmc_irq_set_type(struct irq_data *data, unsigned int type)
+{
+	struct tegra_pmc *pmc = irq_data_get_irq_chip_data(data);
+	unsigned int offset, bit = data->hwirq % 32;
+	u32 value;
+
+	offset = data->hwirq >= 32 ? PMC_WAKE2_LEVEL : PMC_WAKE_LEVEL;
+	value = tegra_pmc_readl(pmc, offset);
+
+	switch (type) {
+	case IRQ_TYPE_EDGE_RISING:
+	case IRQ_TYPE_LEVEL_HIGH:
+		value |= BIT(bit);
+		break;
+
+	case IRQ_TYPE_EDGE_FALLING:
+	case IRQ_TYPE_LEVEL_LOW:
+		value &= ~BIT(bit);
+		break;
+
+	case IRQ_TYPE_EDGE_BOTH:
+		/* the level is chosen when the system suspends */
+		set_bit(data->hwirq, pmc->wake_type_dual_edge_map);
+		return 0;
+
+	default:
+		return -EINVAL;
+	}
+
+	clear_bit(data->hwirq, pmc->wake_type_dual_edge_map);
+	tegra_pmc_writel(pmc, value, offset);
+
+	return 0;
+}
+
+/*
+ * The PMC wakes the system on a level. For events that trigger on both edges,
+ * wake on the level opposite to the current one: latch the events that are
+ * asserted at the current wake level and flip their level.
+ */
+static int tegra30_pmc_wake_syscore_suspend(void *data)
+{
+	struct tegra_pmc *pmc = data;
+	u32 value, status[2], level[2];
+	unsigned int i, bit;
+
+	tegra_pmc_writel(pmc, 0, PMC_SW_WAKE_STATUS);
+	tegra_pmc_writel(pmc, 0, PMC_SW_WAKE2_STATUS);
+
+	value = tegra_pmc_readl(pmc, PMC_CNTRL);
+	tegra_pmc_32k_writel(pmc, value | PMC_CNTRL_LATCH_WAKEUPS, PMC_CNTRL);
+	tegra_pmc_32k_writel(pmc, value & ~PMC_CNTRL_LATCH_WAKEUPS, PMC_CNTRL);
+
+	status[0] = tegra_pmc_readl(pmc, PMC_SW_WAKE_STATUS);
+	status[1] = tegra_pmc_readl(pmc, PMC_SW_WAKE2_STATUS);
+	level[0] = tegra_pmc_readl(pmc, PMC_WAKE_LEVEL);
+	level[1] = tegra_pmc_readl(pmc, PMC_WAKE2_LEVEL);
+
+	for_each_set_bit(i, pmc->wake_type_dual_edge_map,
+			 pmc->soc->max_wake_events) {
+		bit = i % 32;
+
+		if (status[i / 32] & BIT(bit))
+			level[i / 32] ^= BIT(bit);
+	}
+
+	/* clear the wake status of events before the suspend */
+	value = tegra_pmc_readl(pmc, PMC_WAKE_STATUS);
+	tegra_pmc_32k_writel(pmc, value, PMC_WAKE_STATUS);
+	value = tegra_pmc_readl(pmc, PMC_WAKE2_STATUS);
+	tegra_pmc_32k_writel(pmc, value, PMC_WAKE2_STATUS);
+
+	tegra_pmc_writel(pmc, level[0], PMC_WAKE_LEVEL);
+	tegra_pmc_32k_writel(pmc, level[1], PMC_WAKE2_LEVEL);
+
+	return 0;
+}
+
+static void tegra30_pmc_wake_syscore_resume(void *data)
+{
+	struct tegra_pmc *pmc = data;
+	u32 status[2];
+	unsigned int i;
+
+	status[0] = tegra_pmc_readl(pmc, PMC_WAKE_STATUS) &
+		    tegra_pmc_readl(pmc, PMC_WAKE_MASK);
+	status[1] = tegra_pmc_readl(pmc, PMC_WAKE2_STATUS) &
+		    tegra_pmc_readl(pmc, PMC_WAKE2_MASK);
+
+	tegra_pmc_32k_writel(pmc, status[0], PMC_WAKE_STATUS);
+	tegra_pmc_32k_writel(pmc, status[1], PMC_WAKE2_STATUS);
+
+	/*
+	 * LP0 resets the GPIO controller, which loses the edges of the GPIO
+	 * wake events: deliver their interrupts. Events with a parent
+	 * interrupt stay pending in the interrupt controller, and after LP1
+	 * the GPIO controller keeps its state.
+	 */
+	if (pmc->suspend_mode != TEGRA_SUSPEND_LP0)
+		return;
+
+	for (i = 0; i < pmc->soc->num_wake_events; i++) {
+		const struct tegra_wake_event *event = &pmc->soc->wake_events[i];
+		u32 mask = BIT(event->id % 32);
+
+		if (!event->irq && (status[event->id / 32] & mask))
+			pmc->wake_status[event->id / 32] |= mask;
+	}
+
+	irq_work_queue(&pmc->wake_work);
+}
+
+static const struct syscore_ops tegra30_pmc_wake_syscore_ops = {
+	.suspend = tegra30_pmc_wake_syscore_suspend,
+	.resume = tegra30_pmc_wake_syscore_resume,
+};
+
 static void tegra186_pmc_set_wake_filters(struct tegra_pmc *pmc)
 {
 	u32 value;
@@ -3490,6 +3620,50 @@ static const char * const tegra30_reset_sources[] = {
 	"LP0"
 };
 
+static void tegra30_pmc_init(struct tegra_pmc *pmc)
+{
+	tegra20_pmc_init(pmc);
+
+	pmc->syscore.ops = &tegra30_pmc_wake_syscore_ops;
+	pmc->syscore.data = pmc;
+	register_syscore(&pmc->syscore);
+}
+
+static const struct tegra_wake_event tegra30_wake_events[] = {
+	TEGRA_WAKE_GPIO("po5", 0, 0, TEGRA_GPIO(O, 5)),
+	TEGRA_WAKE_GPIO("pv1", 1, 0, TEGRA_GPIO(V, 1)),
+	TEGRA_WAKE_GPIO("pl1", 2, 0, TEGRA_GPIO(L, 1)),
+	TEGRA_WAKE_GPIO("pb6", 3, 0, TEGRA_GPIO(B, 6)),
+	TEGRA_WAKE_GPIO("pn7", 4, 0, TEGRA_GPIO(N, 7)),
+	TEGRA_WAKE_GPIO("pbb6", 5, 0, TEGRA_GPIO(BB, 6)),
+	TEGRA_WAKE_GPIO("pu5", 6, 0, TEGRA_GPIO(U, 5)),
+	TEGRA_WAKE_GPIO("pu6", 7, 0, TEGRA_GPIO(U, 6)),
+	TEGRA_WAKE_GPIO("pc7", 8, 0, TEGRA_GPIO(C, 7)),
+	TEGRA_WAKE_GPIO("ps2", 9, 0, TEGRA_GPIO(S, 2)),
+	TEGRA_WAKE_GPIO("paa1", 10, 0, TEGRA_GPIO(AA, 1)),
+	TEGRA_WAKE_GPIO("pw3", 11, 0, TEGRA_GPIO(W, 3)),
+	TEGRA_WAKE_GPIO("pw2", 12, 0, TEGRA_GPIO(W, 2)),
+	TEGRA_WAKE_GPIO("py6", 13, 0, TEGRA_GPIO(Y, 6)),
+	TEGRA_WAKE_GPIO("pdd3", 14, 0, TEGRA_GPIO(DD, 3)),
+	TEGRA_WAKE_GPIO("pj2", 15, 0, TEGRA_GPIO(J, 2)),
+	TEGRA_WAKE_IRQ("rtc", 16, 2),
+	TEGRA_WAKE_IRQ("kbc", 17, 85),
+	TEGRA_WAKE_IRQ("pmu", 18, 86),
+	TEGRA_WAKE_GPIO("pi5", 23, 0, TEGRA_GPIO(I, 5)),
+	TEGRA_WAKE_GPIO("pv0", 24, 0, TEGRA_GPIO(V, 0)),
+	TEGRA_WAKE_GPIO("ps4", 25, 0, TEGRA_GPIO(S, 4)),
+	TEGRA_WAKE_GPIO("ps5", 26, 0, TEGRA_GPIO(S, 5)),
+	TEGRA_WAKE_GPIO("ps0", 27, 0, TEGRA_GPIO(S, 0)),
+	TEGRA_WAKE_GPIO("ps6", 28, 0, TEGRA_GPIO(S, 6)),
+	TEGRA_WAKE_GPIO("ps7", 29, 0, TEGRA_GPIO(S, 7)),
+	TEGRA_WAKE_GPIO("pn2", 30, 0, TEGRA_GPIO(N, 2)),
+	TEGRA_WAKE_GPIO("po4", 32, 0, TEGRA_GPIO(O, 4)),
+	TEGRA_WAKE_GPIO("pj0", 33, 0, TEGRA_GPIO(J, 0)),
+	TEGRA_WAKE_GPIO("pk2", 34, 0, TEGRA_GPIO(K, 2)),
+	TEGRA_WAKE_GPIO("pi6", 35, 0, TEGRA_GPIO(I, 6)),
+	TEGRA_WAKE_GPIO("pbb1", 36, 0, TEGRA_GPIO(BB, 1)),
+};
+
 static const struct tegra_pmc_soc tegra30_pmc_soc = {
 	.supports_core_domain = true,
 	.num_powergates = ARRAY_SIZE(tegra30_powergates),
@@ -3506,8 +3680,10 @@ static const struct tegra_pmc_soc tegra30_pmc_soc = {
 	.num_pin_descs = 0,
 	.pin_descs = NULL,
 	.regs = &tegra20_pmc_regs,
-	.init = tegra20_pmc_init,
+	.init = tegra30_pmc_init,
 	.setup_irq_polarity = tegra20_pmc_setup_irq_polarity,
+	.irq_set_wake = tegra210_pmc_irq_set_wake,
+	.irq_set_type = tegra30_pmc_irq_set_type,
 	.powergate_set = tegra20_powergate_set,
 	.reset_sources = tegra30_reset_sources,
 	.num_reset_sources = ARRAY_SIZE(tegra30_reset_sources),
@@ -3518,6 +3694,10 @@ static const struct tegra_pmc_soc tegra30_pmc_soc = {
 	.has_blink_output = true,
 	.has_usb_sleepwalk = true,
 	.has_single_mmio_aperture = true,
+	.num_wake_events = ARRAY_SIZE(tegra30_wake_events),
+	.wake_events = tegra30_wake_events,
+	.max_wake_events = 64,
+	.max_wake_vectors = 2,
 };
 
 static const char * const tegra114_powergates[] = {
