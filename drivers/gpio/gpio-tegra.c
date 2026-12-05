@@ -625,6 +625,27 @@ static const struct irq_chip tegra210_gpio_irq_chip = {
 	.flags			= IRQCHIP_IMMUTABLE,
 };
 
+/*
+ * The GPIO interrupts are demultiplexed from the interrupt of their bank, so
+ * they cannot be steered to a CPU on their own, and the PMC stops the
+ * hierarchy of the GPIO wake events at its level: there is no affinity
+ * callback.
+ */
+static const struct irq_chip tegra30_gpio_irq_chip = {
+	.irq_shutdown		= tegra_gpio_irq_shutdown,
+	.irq_ack		= tegra_gpio_irq_ack,
+	.irq_mask		= tegra_gpio_irq_mask,
+	.irq_unmask		= tegra_gpio_irq_unmask,
+	.irq_set_type		= tegra_gpio_irq_set_type,
+#ifdef CONFIG_PM_SLEEP
+	.irq_set_wake		= tegra_gpio_irq_set_wake,
+#endif
+	.irq_print_chip		= tegra_gpio_irq_print_chip,
+	.irq_request_resources	= tegra_gpio_irq_request_resources,
+	.irq_release_resources	= tegra_gpio_irq_release_resources,
+	.flags			= IRQCHIP_IMMUTABLE,
+};
+
 #ifdef	CONFIG_DEBUG_FS
 
 #include <linux/debugfs.h>
@@ -724,6 +745,7 @@ static int tegra_gpio_probe(struct platform_device *pdev)
 {
 	struct tegra_gpio_bank *bank;
 	struct tegra_gpio_info *tgi;
+	const struct irq_chip *chip = &tegra_gpio_irq_chip;
 	struct gpio_irq_chip *irq;
 	struct device_node *np;
 	unsigned int i, j;
@@ -802,16 +824,26 @@ static int tegra_gpio_probe(struct platform_device *pdev)
 
 	np = of_find_matching_node(NULL, tegra_pmc_of_match);
 	if (np) {
+		chip = &tegra210_gpio_irq_chip;
+	} else if (tegra_pmc_get_suspend_mode() == TEGRA_SUSPEND_LP0) {
+		/*
+		 * The PMC wakes the system from LP0 (Tegra30 only): make it
+		 * the parent, so that the wake setting of a GPIO interrupt
+		 * reaches its wake event.
+		 */
+		np = of_find_compatible_node(NULL, NULL, "nvidia,tegra30-pmc");
+		chip = &tegra30_gpio_irq_chip;
+	}
+
+	if (np) {
 		irq->parent_domain = irq_find_host(np);
 		of_node_put(np);
 
 		if (!irq->parent_domain)
 			return -EPROBE_DEFER;
-
-		gpio_irq_chip_set_chip(irq, &tegra210_gpio_irq_chip);
-	} else {
-		gpio_irq_chip_set_chip(irq, &tegra_gpio_irq_chip);
 	}
+
+	gpio_irq_chip_set_chip(irq, chip);
 
 	tgi->regs = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(tgi->regs))
