@@ -556,16 +556,6 @@ static int tegra_gpio_irq_set_wake(struct irq_data *d, unsigned int enable)
 }
 #endif
 
-static int tegra_gpio_irq_set_affinity(struct irq_data *data,
-				       const struct cpumask *dest,
-				       bool force)
-{
-	if (data->parent_data)
-		return irq_chip_set_affinity_parent(data, dest, force);
-
-	return -EINVAL;
-}
-
 static int tegra_gpio_irq_request_resources(struct irq_data *d)
 {
 	struct gpio_chip *chip = irq_data_get_irq_chip_data(d);
@@ -612,7 +602,6 @@ static const struct irq_chip tegra210_gpio_irq_chip = {
 	.irq_ack		= tegra_gpio_irq_ack,
 	.irq_mask		= tegra_gpio_irq_mask,
 	.irq_unmask		= tegra_gpio_irq_unmask,
-	.irq_set_affinity	= tegra_gpio_irq_set_affinity,
 	.irq_set_type		= tegra_gpio_irq_set_type,
 #ifdef CONFIG_PM_SLEEP
 	.irq_set_wake		= tegra_gpio_irq_set_wake,
