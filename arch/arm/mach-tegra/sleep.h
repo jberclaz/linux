@@ -22,6 +22,9 @@
 #define TEGRA_IRAM_RESET_BASE_VIRT (IO_IRAM_VIRT + \
 				TEGRA_IRAM_RESET_HANDLER_OFFSET)
 
+#define PMC_CTRL			0x0
+#define PMC_CTRL_SIDE_EFFECT_LP0 (1 << 14) /* enter LP0 when CPU pwr gated */
+
 /* PMC_SCRATCH37-39 and 41 are used for tegra_pen_lock and idle */
 #define PMC_SCRATCH37	0x130
 #define PMC_SCRATCH38	0x134

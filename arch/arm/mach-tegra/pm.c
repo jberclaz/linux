@@ -225,8 +225,12 @@ enum tegra_suspend_mode tegra_pm_validate_suspend_mode(
 				enum tegra_suspend_mode mode)
 {
 	/*
-	 * The Tegra devices support suspending to LP1 or lower currently.
+	 * The Tegra devices support suspending to LP1 or lower currently,
+	 * Tegra30 also to LP0.
 	 */
+	if (mode == TEGRA_SUSPEND_LP0 && tegra_get_chip_id() == TEGRA30)
+		return mode;
+
 	if (mode > TEGRA_SUSPEND_LP1)
 		return TEGRA_SUSPEND_LP1;
 
@@ -353,13 +357,22 @@ static int tegra_suspend_enter(suspend_state_t state)
 
 	pr_info("Entering suspend state %s\n", lp_state[mode]);
 
+	/*
+	 * LP0 powers the L2 cache off: clean it and leave it disabled until
+	 * outer_resume().
+	 */
+	if (mode == TEGRA_SUSPEND_LP0)
+		outer_disable();
+
 	tegra_pm_set(mode);
 
 	local_fiq_disable();
 
 	suspend_cpu_complex();
 	switch (mode) {
+	case TEGRA_SUSPEND_LP0:
 	case TEGRA_SUSPEND_LP1:
+		/* LP0 also enters through SDRAM self-refresh */
 		tegra_suspend_enter_lp1();
 		break;
 	case TEGRA_SUSPEND_LP2:
@@ -380,6 +393,11 @@ static int tegra_suspend_enter(suspend_state_t state)
 	outer_resume();
 
 	switch (mode) {
+	case TEGRA_SUSPEND_LP0:
+		tegra_pmc_exit_suspend_mode(mode);
+		tegra_cpu_reset_handler_restore();
+		tegra_suspend_exit_lp1();
+		break;
 	case TEGRA_SUSPEND_LP1:
 		tegra_suspend_exit_lp1();
 		break;
@@ -424,6 +442,7 @@ void tegra_pm_init_suspend(void)
 
 	/* set up sleep function for cpu_suspend */
 	switch (mode) {
+	case TEGRA_SUSPEND_LP0:
 	case TEGRA_SUSPEND_LP1:
 		tegra_sleep_func = tegra_sleep_core;
 		break;

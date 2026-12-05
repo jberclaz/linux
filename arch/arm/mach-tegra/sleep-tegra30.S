@@ -33,9 +33,6 @@
 #define EMC_XM2VTTGENPADCTRL		0x310
 #define EMC_XM2VTTGENPADCTRL2		0x314
 
-#define PMC_CTRL			0x0
-#define PMC_CTRL_SIDE_EFFECT_LP0 (1 << 14) /* enter LP0 when CPU pwr gated */
-
 #define PMC_PLLP_WB0_OVERRIDE		0xf8
 #define PMC_IO_DPD_REQ			0x1b8
 #define PMC_IO_DPD_STATUS		0x1bc
@@ -664,6 +661,19 @@ tegra30_tear_down_core:
  * r10= SoC ID
  */
 tegra30_switch_cpu_to_clk32k:
+	/*
+	 * LP0 powers the core off: keep the clocks running and let the PMC
+	 * restart PLLM with the override settings on the wake, as NVIDIA's
+	 * Tegra30 kernel does.
+	 */
+	ldr	r0, [r4, #PMC_CTRL]
+	tst	r0, #PMC_CTRL_SIDE_EFFECT_LP0
+	beq	1f
+	ldr	r0, [r4, #PMC_PLLP_WB0_OVERRIDE]
+	orr	r0, r0, #((1 << 12) | (1 << 11))	@ PLLM_ENABLE | PLLM_OVERRIDE
+	str	r0, [r4, #PMC_PLLP_WB0_OVERRIDE]
+	ret	lr
+1:
 	/*
 	 * start by jumping to CLKM to safely disable PLLs, then jump to
 	 * CLKS.
