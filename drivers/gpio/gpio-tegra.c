@@ -16,6 +16,7 @@
 #include <linux/io.h>
 #include <linux/gpio/driver.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/module.h>
 #include <linux/irqdomain.h>
@@ -24,6 +25,8 @@
 #include <linux/pm.h>
 #include <linux/property.h>
 #include <linux/seq_file.h>
+
+#include <soc/tegra/pmc.h>
 
 #define GPIO_BANK(x)		((x) >> 5)
 #define GPIO_PORT(x)		(((x) >> 3) & 0x3)
@@ -673,6 +676,50 @@ static const struct of_device_id tegra_pmc_of_match[] = {
 	{ /* sentinel */ }
 };
 
+static void tegra_gpio_unlink_pinctrl(void *link)
+{
+	device_link_del(link);
+}
+
+/*
+ * The GPIO controller and the pin controller drive the same pins. When the
+ * SoC core loses power during system suspend (LP0, Tegra30 only), both lose
+ * their state. If the pin controller restores its state first, the pins that
+ * are used as GPIOs are briefly driven by their special function, which can
+ * reset a device such as a WiFi chip. Make the pin controller a consumer of
+ * the GPIO controller, so that the GPIO state is restored first, as the
+ * device probe order does not guarantee that.
+ */
+static int tegra_gpio_link_pinctrl(struct tegra_gpio_info *tgi)
+{
+	struct of_phandle_args args;
+	struct platform_device *pctl;
+	struct device_link *link;
+	int err;
+
+	if (tegra_pmc_get_suspend_mode() != TEGRA_SUSPEND_LP0)
+		return 0;
+
+	err = of_parse_phandle_with_fixed_args(tgi->dev->of_node, "gpio-ranges",
+					       3, 0, &args);
+	if (err)
+		return 0;
+
+	pctl = of_find_device_by_node(args.np);
+	of_node_put(args.np);
+	if (!pctl)
+		return 0;
+
+	link = device_link_add(&pctl->dev, tgi->dev, DL_FLAG_STATELESS);
+	put_device(&pctl->dev);
+	if (!link)
+		return dev_err_probe(tgi->dev, -EINVAL,
+				     "failed to link the pin controller\n");
+
+	return devm_add_action_or_reset(tgi->dev, tegra_gpio_unlink_pinctrl,
+					link);
+}
+
 static int tegra_gpio_probe(struct platform_device *pdev)
 {
 	struct tegra_gpio_bank *bank;
@@ -777,6 +824,10 @@ static int tegra_gpio_probe(struct platform_device *pdev)
 			tegra_gpio_writel(tgi, 0x00, GPIO_INT_ENB(tgi, gpio));
 		}
 	}
+
+	ret = tegra_gpio_link_pinctrl(tgi);
+	if (ret < 0)
+		return ret;
 
 	ret = devm_gpiochip_add_data(&pdev->dev, &tgi->gc, tgi);
 	if (ret < 0)
