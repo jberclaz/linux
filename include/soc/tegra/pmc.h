@@ -223,12 +223,17 @@ int tegra_pmc_cpu_remove_clamping(unsigned int cpuid);
 #if defined(CONFIG_SOC_TEGRA_PMC) && defined(CONFIG_PM_SLEEP)
 void tegra_pmc_set_suspend_mode(enum tegra_suspend_mode mode);
 void tegra_pmc_enter_suspend_mode(enum tegra_suspend_mode mode);
+void tegra_pmc_exit_suspend_mode(enum tegra_suspend_mode mode);
 #else
 static inline void tegra_pmc_set_suspend_mode(enum tegra_suspend_mode mode)
 {
 }
 
 static inline void tegra_pmc_enter_suspend_mode(enum tegra_suspend_mode mode)
+{
+}
+
+static inline void tegra_pmc_exit_suspend_mode(enum tegra_suspend_mode mode)
 {
 }
 #endif
