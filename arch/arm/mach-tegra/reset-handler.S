@@ -91,11 +91,14 @@ ENDPROC(tegra_resume)
  *	Corrupted registers: r1, r2
  */
 ENTRY(tegra_resume_trusted_foundations)
-	/* Check whether Trusted Foundations firmware presents. */
-	mov32	r2, TEGRA_IRAM_BASE + TEGRA_IRAM_RESET_HANDLER_OFFSET
-	ldr	r1, =__tegra_cpu_reset_handler_data_offset + \
-							RESET_DATA(TF_PRESENT)
-	ldr	r1, [r2, r1]
+	/*
+	 * Check whether Trusted Foundations firmware presents. Use the
+	 * kernel's copy of the reset handler data (the MMU is off and adr is
+	 * PC-relative): after LP0 the copy in IRAM is gone until the reset
+	 * handler is copied there again.
+	 */
+	adr	r2, __tegra_cpu_reset_handler_data
+	ldr	r1, [r2, #RESET_DATA(TF_PRESENT)]
 	cmp	r1, #0
 	reteq	lr
 
