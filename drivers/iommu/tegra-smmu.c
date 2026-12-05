@@ -1114,12 +1114,36 @@ static void tegra_smmu_debugfs_exit(struct tegra_smmu *smmu)
 	debugfs_remove_recursive(smmu->debugfs);
 }
 
+static void tegra_smmu_setup_hw(struct tegra_smmu *smmu)
+{
+	u32 value;
+
+	value = SMMU_PTC_CONFIG_ENABLE | SMMU_PTC_CONFIG_INDEX_MAP(0x3f);
+
+	if (smmu->soc->supports_request_limit)
+		value |= SMMU_PTC_CONFIG_REQ_LIMIT(8);
+
+	smmu_writel(smmu, value, SMMU_PTC_CONFIG);
+
+	value = SMMU_TLB_CONFIG_HIT_UNDER_MISS |
+		SMMU_TLB_CONFIG_ACTIVE_LINES(smmu);
+
+	if (smmu->soc->supports_round_robin_arbitration)
+		value |= SMMU_TLB_CONFIG_ROUND_ROBIN_ARBITRATION;
+
+	smmu_writel(smmu, value, SMMU_TLB_CONFIG);
+
+	smmu_flush_ptc_all(smmu);
+	smmu_flush_tlb(smmu);
+	smmu_writel(smmu, SMMU_CONFIG_ENABLE, SMMU_CONFIG);
+	smmu_flush(smmu);
+}
+
 struct tegra_smmu *tegra_smmu_probe(struct device *dev,
 				    const struct tegra_smmu_soc *soc,
 				    struct tegra_mc *mc)
 {
 	struct tegra_smmu *smmu;
-	u32 value;
 	int err;
 
 	smmu = devm_kzalloc(dev, sizeof(*smmu), GFP_KERNEL);
@@ -1156,25 +1180,7 @@ struct tegra_smmu *tegra_smmu_probe(struct device *dev,
 	dev_dbg(dev, "TLB lines: %u, mask: %#lx\n", smmu->soc->num_tlb_lines,
 		smmu->tlb_mask);
 
-	value = SMMU_PTC_CONFIG_ENABLE | SMMU_PTC_CONFIG_INDEX_MAP(0x3f);
-
-	if (soc->supports_request_limit)
-		value |= SMMU_PTC_CONFIG_REQ_LIMIT(8);
-
-	smmu_writel(smmu, value, SMMU_PTC_CONFIG);
-
-	value = SMMU_TLB_CONFIG_HIT_UNDER_MISS |
-		SMMU_TLB_CONFIG_ACTIVE_LINES(smmu);
-
-	if (soc->supports_round_robin_arbitration)
-		value |= SMMU_TLB_CONFIG_ROUND_ROBIN_ARBITRATION;
-
-	smmu_writel(smmu, value, SMMU_TLB_CONFIG);
-
-	smmu_flush_ptc_all(smmu);
-	smmu_flush_tlb(smmu);
-	smmu_writel(smmu, SMMU_CONFIG_ENABLE, SMMU_CONFIG);
-	smmu_flush(smmu);
+	tegra_smmu_setup_hw(smmu);
 
 	tegra_smmu_ahb_enable();
 
