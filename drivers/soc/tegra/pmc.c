@@ -426,6 +426,7 @@ struct tegra_pmc_soc {
 	bool has_usb_sleepwalk;
 	bool supports_core_domain;
 	bool has_single_mmio_aperture;
+	bool supports_lp0;
 
 	/* partitions that the boot ROM uses on the LP0 wake */
 	unsigned long lp0_powergates;
@@ -1901,6 +1902,9 @@ static int tegra_pmc_parse_dt(struct tegra_pmc *pmc, struct device_node *np)
 	}
 
 	pmc->suspend_mode = tegra_pm_validate_suspend_mode(pmc->suspend_mode);
+
+	if (pmc->suspend_mode == TEGRA_SUSPEND_LP0 && !pmc->soc->supports_lp0)
+		pmc->suspend_mode = TEGRA_SUSPEND_LP1;
 
 	if (of_property_read_u32(np, "nvidia,cpu-pwr-good-time", &value))
 		pmc->suspend_mode = TEGRA_SUSPEND_NONE;
@@ -3756,6 +3760,7 @@ static const struct tegra_pmc_soc tegra30_pmc_soc = {
 	.wake_events = tegra30_wake_events,
 	.max_wake_events = 64,
 	.max_wake_vectors = 2,
+	.supports_lp0 = true,
 	/* the boot ROM loads the SBK into BSEV, in the VDE partition */
 	.lp0_powergates = BIT(TEGRA_POWERGATE_VDEC),
 };

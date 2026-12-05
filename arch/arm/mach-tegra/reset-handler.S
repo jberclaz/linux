@@ -71,8 +71,14 @@ ENTRY(tegra_resume)
 	bl	tegra_resume_trusted_foundations
 
 #ifdef CONFIG_CACHE_L2X0
-	/* L2 cache resume & re-enable */
-	bl	l2c310_early_resume
+	/*
+	 * L2 cache resume & re-enable. Not after LP0: the L2 RAM lost its
+	 * contents and the early resume does not invalidate it, so leave the
+	 * L2 disabled for outer_resume().
+	 */
+	mov32	r0, TEGRA_PMC_BASE
+	tegra_check_lp0 r6, r0, r1
+	bleq	l2c310_early_resume
 #endif
 end_ca9_scu_l2_resume:
 	mov32	r9, 0xc0f
