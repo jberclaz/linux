@@ -11,6 +11,7 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/platform_device.h>
+#include <linux/syscore_ops.h>
 #include <linux/clk/tegra.h>
 
 #include <soc/tegra/pmc.h>
@@ -126,6 +127,8 @@
 #define CLK_RESET_PLLX_MISC	0xe4
 
 #define CLK_RESET_SOURCE_CSITE	0x1d4
+
+#define CPU_SOFTRST_CTRL	0x380
 
 #define CLK_RESET_CCLK_BURST_POLICY_SHIFT	28
 #define CLK_RESET_CCLK_RUN_POLICY_SHIFT		4
@@ -1202,6 +1205,48 @@ static void tegra30_cpu_clock_resume(void)
 	writel(tegra30_cpu_clk_sctx.clk_csite_src,
 					clk_base + CLK_RESET_SOURCE_CSITE);
 }
+
+/* clocks that may be enabled, from NVIDIA's Tegra30 kernel */
+static const u32 tegra30_clk_enb_masks[] = {
+	0xfdfffff1, 0xfefff7f7, 0x75f79bff, 0xffffffff, 0x00003fff,
+};
+
+static u32 cpu_softrst_ctx;
+
+/*
+ * PLLX and the CPU burst policy come back through tegra30_cpu_clock_resume()
+ * after LP0; restore everything else here.
+ */
+static int tegra30_clk_suspend(void *data)
+{
+	/* the other suspend modes keep the clock and reset controller */
+	if (!tegra_pmc_is_lp0_suspend_mode())
+		return 0;
+
+	cpu_softrst_ctx = readl_relaxed(clk_base + CPU_SOFTRST_CTRL);
+	tegra_clk_lp0_suspend();
+
+	return 0;
+}
+
+static void tegra30_clk_resume(void *data)
+{
+	if (!tegra_pmc_is_lp0_suspend_mode())
+		return;
+
+	writel_relaxed(cpu_softrst_ctx, clk_base + CPU_SOFTRST_CTRL);
+	tegra_clk_lp0_resume(tegra30_clk_enb_masks,
+			     ARRAY_SIZE(tegra30_clk_enb_masks));
+}
+
+static const struct syscore_ops tegra30_clk_syscore_ops = {
+	.suspend = tegra30_clk_suspend,
+	.resume = tegra30_clk_resume,
+};
+
+static struct syscore tegra30_clk_syscore = {
+	.ops = &tegra30_clk_syscore_ops,
+};
 #endif
 
 static struct tegra_cpu_car_ops tegra30_cpu_car_ops = {
@@ -1371,6 +1416,10 @@ static void __init tegra30_clock_init(struct device_node *np)
 	tegra_add_of_provider(np, tegra30_clk_src_onecell_get);
 
 	tegra_cpu_car_ops = &tegra30_cpu_car_ops;
+
+#ifdef CONFIG_PM_SLEEP
+	register_syscore(&tegra30_clk_syscore);
+#endif
 }
 CLK_OF_DECLARE_DRIVER(tegra30, "nvidia,tegra30-car", tegra30_clock_init);
 
