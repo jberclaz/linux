@@ -5,12 +5,14 @@
 
 #include <linux/io.h>
 #include <linux/delay.h>
+#include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/clkdev.h>
 #include <linux/init.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/platform_device.h>
+#include <linux/syscore_ops.h>
 #include <linux/clk/tegra.h>
 
 #include <soc/tegra/pmc.h>
@@ -126,6 +128,17 @@
 #define CLK_RESET_PLLX_MISC	0xe4
 
 #define CLK_RESET_SOURCE_CSITE	0x1d4
+
+#define CLK_MASK_ARM		0x44
+#define MISC_CLK_ENB		0x48
+#define CPU_SOFTRST_CTRL	0x380
+
+/* clocks that may be enabled, from NVIDIA's Tegra30 kernel */
+#define TEGRA30_CLK_ENB_VLD_MSK_L	0xfdfffff1
+#define TEGRA30_CLK_ENB_VLD_MSK_H	0xfefff7f7
+#define TEGRA30_CLK_ENB_VLD_MSK_U	0x75f79bff
+#define TEGRA30_CLK_ENB_VLD_MSK_V	0xffffffff
+#define TEGRA30_CLK_ENB_VLD_MSK_W	0x00003fff
 
 #define CLK_RESET_CCLK_BURST_POLICY_SHIFT	28
 #define CLK_RESET_CCLK_RUN_POLICY_SHIFT		4
@@ -1197,6 +1210,73 @@ static void tegra30_cpu_clock_resume(void)
 	writel(tegra30_cpu_clk_sctx.clk_csite_src,
 					clk_base + CLK_RESET_SOURCE_CSITE);
 }
+
+/*
+ * LP0 powers off the core domain and with it the clock and reset controller.
+ * The boot ROM and the warm boot code bring back the oscillator, PLLM for
+ * SDRAM, PLLP and the CPU clock; PLLX and the CPU burst policy come back
+ * through tegra30_cpu_clock_resume(). Restore everything else here.
+ */
+static u32 misc_clk_enb_ctx, clk_msk_arm_ctx, cpu_softrst_ctx;
+static u32 sclk_div_ctx, sys_rate_ctx;
+
+static int tegra30_clk_suspend(void *data)
+{
+	clk_save_context();
+
+	misc_clk_enb_ctx = readl_relaxed(clk_base + MISC_CLK_ENB);
+	clk_msk_arm_ctx = readl_relaxed(clk_base + CLK_MASK_ARM);
+	cpu_softrst_ctx = readl_relaxed(clk_base + CPU_SOFTRST_CTRL);
+	sclk_div_ctx = readl_relaxed(clk_base + SUPER_SCLK_DIVIDER);
+	sys_rate_ctx = readl_relaxed(clk_base + SYSTEM_CLK_RATE);
+
+	tegra_clk_periph_suspend();
+
+	return 0;
+}
+
+static void tegra30_clk_resume(void *data)
+{
+	tegra_clk_osc_resume(clk_base);
+
+	writel_relaxed(misc_clk_enb_ctx, clk_base + MISC_CLK_ENB);
+	writel_relaxed(clk_msk_arm_ctx, clk_base + CLK_MASK_ARM);
+	writel_relaxed(cpu_softrst_ctx, clk_base + CPU_SOFTRST_CTRL);
+
+	/*
+	 * The system clock divider and the AHB and APB clock dividers and
+	 * gates: hclk and pclk are generic clocks without a restore op.
+	 */
+	writel_relaxed(sclk_div_ctx, clk_base + SUPER_SCLK_DIVIDER);
+	writel_relaxed(sys_rate_ctx, clk_base + SYSTEM_CLK_RATE);
+	fence_udelay(2, clk_base);
+
+	/*
+	 * Enable the peripheral clocks before restoring their sources and
+	 * dividers, as recommended by the clock programming sequence.
+	 */
+	writel_relaxed(TEGRA30_CLK_ENB_VLD_MSK_L, clk_base + CLK_OUT_ENB_L);
+	writel_relaxed(TEGRA30_CLK_ENB_VLD_MSK_H, clk_base + CLK_OUT_ENB_H);
+	writel_relaxed(TEGRA30_CLK_ENB_VLD_MSK_U, clk_base + CLK_OUT_ENB_U);
+	writel_relaxed(TEGRA30_CLK_ENB_VLD_MSK_V, clk_base + CLK_OUT_ENB_V);
+	writel_relaxed(TEGRA30_CLK_ENB_VLD_MSK_W, clk_base + CLK_OUT_ENB_W);
+	fence_udelay(2, clk_base);
+
+	/* PLLs, PLL outputs, system and peripheral clocks */
+	clk_restore_context();
+
+	/* enable and reset state of the peripherals */
+	tegra_clk_periph_resume();
+}
+
+static const struct syscore_ops tegra30_clk_syscore_ops = {
+	.suspend = tegra30_clk_suspend,
+	.resume = tegra30_clk_resume,
+};
+
+static struct syscore tegra30_clk_syscore = {
+	.ops = &tegra30_clk_syscore_ops,
+};
 #endif
 
 static struct tegra_cpu_car_ops tegra30_cpu_car_ops = {
@@ -1366,6 +1446,10 @@ static void __init tegra30_clock_init(struct device_node *np)
 	tegra_add_of_provider(np, tegra30_clk_src_onecell_get);
 
 	tegra_cpu_car_ops = &tegra30_cpu_car_ops;
+
+#ifdef CONFIG_PM_SLEEP
+	register_syscore(&tegra30_clk_syscore);
+#endif
 }
 CLK_OF_DECLARE_DRIVER(tegra30, "nvidia,tegra30-car", tegra30_clock_init);
 
