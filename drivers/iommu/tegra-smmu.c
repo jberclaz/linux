@@ -44,6 +44,10 @@ struct tegra_smmu {
 	unsigned long *asids;
 	struct mutex lock;
 
+	/* address spaces by ASID and swgroup state, for system resume */
+	struct tegra_smmu_as **as_by_asid;
+	u32 *swgroup_state;
+
 	struct list_head list;
 
 	struct dentry *debugfs;
@@ -504,6 +508,7 @@ static int tegra_smmu_as_prepare(struct tegra_smmu *smmu,
 	smmu_flush(smmu);
 
 	as->smmu = smmu;
+	smmu->as_by_asid[as->id] = as;
 	as->use_count++;
 
 	mutex_unlock(&smmu->lock);
@@ -528,6 +533,7 @@ static void tegra_smmu_as_unprepare(struct tegra_smmu *smmu,
 		return;
 	}
 
+	smmu->as_by_asid[as->id] = NULL;
 	tegra_smmu_free_asid(smmu, as->id);
 
 	dma_unmap_single(smmu->dev, as->pd_dma, SMMU_SIZE_PD, DMA_TO_DEVICE);
@@ -1164,6 +1170,17 @@ struct tegra_smmu *tegra_smmu_probe(struct device *dev,
 	if (!smmu->asids)
 		return ERR_PTR(-ENOMEM);
 
+	smmu->as_by_asid = devm_kcalloc(dev, soc->num_asids,
+					sizeof(*smmu->as_by_asid), GFP_KERNEL);
+	if (!smmu->as_by_asid)
+		return ERR_PTR(-ENOMEM);
+
+	smmu->swgroup_state = devm_kcalloc(dev, soc->num_swgroups,
+					   sizeof(*smmu->swgroup_state),
+					   GFP_KERNEL);
+	if (!smmu->swgroup_state)
+		return ERR_PTR(-ENOMEM);
+
 	INIT_LIST_HEAD(&smmu->groups);
 	mutex_init(&smmu->lock);
 
@@ -1198,6 +1215,67 @@ struct tegra_smmu *tegra_smmu_probe(struct device *dev,
 		tegra_smmu_debugfs_init(smmu);
 
 	return smmu;
+}
+
+/**
+ * tegra_smmu_suspend() - save the SMMU state for system sleep
+ * @smmu: SMMU instance
+ *
+ * The SMMU is part of the memory controller, which loses its state when the
+ * core power domain is powered off (LP0 on Tegra30). The memory controller
+ * driver calls this before suspending and tegra_smmu_resume() on resume,
+ * before any client device resumes.
+ */
+void tegra_smmu_suspend(struct tegra_smmu *smmu)
+{
+	unsigned int i;
+
+	mutex_lock(&smmu->lock);
+
+	for (i = 0; i < smmu->soc->num_swgroups; i++)
+		smmu->swgroup_state[i] = smmu_readl(smmu,
+						    smmu->soc->swgroups[i].reg);
+
+	mutex_unlock(&smmu->lock);
+}
+
+/**
+ * tegra_smmu_resume() - program the SMMU again after system sleep
+ * @smmu: SMMU instance
+ */
+void tegra_smmu_resume(struct tegra_smmu *smmu)
+{
+	unsigned int i;
+	u32 value;
+
+	mutex_lock(&smmu->lock);
+
+	tegra_smmu_setup_hw(smmu);
+
+	for (i = 0; i < smmu->soc->num_asids; i++) {
+		struct tegra_smmu_as *as = smmu->as_by_asid[i];
+
+		if (!as)
+			continue;
+
+		smmu_writel(smmu, SMMU_PTB_ASID_VALUE(as->id), SMMU_PTB_ASID);
+		value = SMMU_PTB_DATA_VALUE(as->pd_dma, as->attr);
+		smmu_writel(smmu, value, SMMU_PTB_DATA);
+	}
+
+	for (i = 0; i < smmu->soc->num_swgroups; i++) {
+		value = smmu->swgroup_state[i];
+
+		if (value & SMMU_ASID_ENABLE)
+			tegra_smmu_enable(smmu, smmu->soc->swgroups[i].swgroup,
+					  value & SMMU_ASID_MASK);
+	}
+
+	smmu_flush_ptc_all(smmu);
+	smmu_flush_tlb(smmu);
+	smmu_flush(smmu);
+
+	mutex_unlock(&smmu->lock);
 }
 
 void tegra_smmu_remove(struct tegra_smmu *smmu)
