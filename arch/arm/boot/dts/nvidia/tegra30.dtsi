@@ -850,7 +850,8 @@
 	rtc@7000e000 {
 		compatible = "nvidia,tegra30-rtc", "nvidia,tegra20-rtc";
 		reg = <0x7000e000 0x100>;
-		interrupts = <GIC_SPI 2 IRQ_TYPE_LEVEL_HIGH>;
+		interrupts = <16 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-parent = <&tegra_pmc>;
 		clocks = <&tegra_car TEGRA30_CLK_RTC>;
 	};
 
@@ -885,6 +886,8 @@
 		clocks = <&tegra_car TEGRA30_CLK_PCLK>, <&clk32k_in>;
 		clock-names = "pclk", "clk32k_in";
 		#clock-cells = <1>;
+		#interrupt-cells = <2>;
+		interrupt-controller;
 
 		pd_core: core-domain {
 			#power-domain-cells = <0>;
