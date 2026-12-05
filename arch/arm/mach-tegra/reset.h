@@ -52,6 +52,7 @@ void __tegra_cpu_reset_handler_end(void);
 		 __tegra_cpu_reset_handler_start)
 
 void __init tegra_cpu_reset_handler_init(void);
+void tegra_cpu_reset_handler_restore(void);
 
 #endif
 #endif
