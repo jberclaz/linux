@@ -374,6 +374,7 @@ struct tegra_emc {
 	} debugfs;
 
 	struct tegra_emc_rate_requests reqs;
+	unsigned long boot_rate;
 
 	bool mrr_error;
 };
@@ -1569,6 +1570,13 @@ static int tegra30_emc_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, emc);
 	tegra_emc_rate_requests_init(&emc->reqs, &pdev->dev);
+
+	/*
+	 * The rate set up by the bootloader from the BCT: the EMC clock rate
+	 * cannot change before this driver registers its clock callbacks.
+	 */
+	emc->boot_rate = clk_get_rate(emc->clk);
+
 	tegra30_emc_debugfs_init(emc);
 	tegra30_emc_interconnect_init(emc);
 
@@ -1587,16 +1595,29 @@ static int tegra30_emc_suspend(struct device *dev)
 	struct tegra_emc *emc = dev_get_drvdata(dev);
 	int err;
 
+	/* suspending in a bad state will hang machine */
+	if (WARN(emc->bad_state, "hardware in a bad state\n"))
+		return -EINVAL;
+
+	/*
+	 * On an LP0 exit the boot ROM brings SDRAM back with the timing of
+	 * the BCT, at the rate of the bootloader. Suspend at that rate, so
+	 * that the clock, the timing state of this driver and the hardware
+	 * agree after the wake. LP1 resumes at any rate.
+	 */
+	err = tegra_emc_rate_requests_suspend(&emc->reqs, emc->boot_rate);
+	if (err) {
+		dev_err(emc->dev, "failed to set suspend rate: %d\n", err);
+		return err;
+	}
+
 	/* take exclusive control over the clock's rate */
 	err = clk_rate_exclusive_get(emc->clk);
 	if (err) {
 		dev_err(emc->dev, "failed to acquire clk: %d\n", err);
+		tegra_emc_rate_requests_resume(&emc->reqs);
 		return err;
 	}
-
-	/* suspending in a bad state will hang machine */
-	if (WARN(emc->bad_state, "hardware in a bad state\n"))
-		return -EINVAL;
 
 	emc->bad_state = true;
 
@@ -1612,7 +1633,7 @@ static int tegra30_emc_resume(struct device *dev)
 
 	clk_rate_exclusive_put(emc->clk);
 
-	return 0;
+	return tegra_emc_rate_requests_resume(&emc->reqs);
 }
 
 static const struct dev_pm_ops tegra30_emc_pm_ops = {
