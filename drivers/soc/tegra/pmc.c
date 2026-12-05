@@ -2405,6 +2405,15 @@ static int tegra210_pmc_irq_set_wake(struct irq_data *data, unsigned int on)
 
 	tegra_pmc_writel(pmc, value, offset);
 
+	/*
+	 * Events that have a parent interrupt need the wake setting there
+	 * too: the legacy interrupt controller keeps only the wake interrupts
+	 * unmasked during system suspend, and on Tegra30 it is what wakes the
+	 * CPU from LP1.
+	 */
+	if (data->parent_data)
+		return irq_chip_set_wake_parent(data, on);
+
 	return 0;
 }
 
