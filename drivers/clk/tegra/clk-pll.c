@@ -1044,13 +1044,25 @@ static void tegra_clk_pll_restore_context(struct clk_hw *hw)
 	unsigned long parent_rate = clk_hw_get_rate(parent);
 	unsigned long rate = clk_hw_get_rate(hw);
 
+	/*
+	 * PLLM clocks the memory: the hardware or the firmware restarts it
+	 * on resume, under the control of the PMC.
+	 */
+	if (pll->params->flags & TEGRA_PLLM)
+		return;
+
 	if (clk_pll_is_enabled(hw))
 		return;
 
 	if (pll->params->set_defaults)
 		pll->params->set_defaults(pll);
 
-	clk_pll_set_rate(hw, rate, parent_rate);
+	/*
+	 * A PLL that is still at the rate it had (an unused PLL left in its
+	 * reset state, whose rate may not be in its table) needs no setup.
+	 */
+	if (clk_pll_recalc_rate(hw, parent_rate) != rate)
+		clk_pll_set_rate(hw, rate, parent_rate);
 
 	if (!__clk_get_enable_count(hw->clk))
 		clk_pll_disable(hw);
