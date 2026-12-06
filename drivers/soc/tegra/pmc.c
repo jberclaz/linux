@@ -5150,6 +5150,19 @@ enum tegra_suspend_mode tegra_pmc_get_suspend_mode(void)
 	return early_pmc->suspend_mode;
 }
 
+/**
+ * tegra_pmc_is_lp0_suspend_mode() - check whether the system suspends to LP0
+ *
+ * Return: true if the system enters LP0 on suspend to RAM, which the device
+ * tree asks for with "nvidia,suspend-mode", the SoC supports and the
+ * bootloader provides the warm boot code for.
+ */
+bool tegra_pmc_is_lp0_suspend_mode(void)
+{
+	return early_pmc->suspend_mode == TEGRA_SUSPEND_LP0;
+}
+EXPORT_SYMBOL_GPL(tegra_pmc_is_lp0_suspend_mode);
+
 void tegra_pmc_set_suspend_mode(enum tegra_suspend_mode mode)
 {
 	if (mode < TEGRA_SUSPEND_NONE || mode >= TEGRA_MAX_SUSPEND_MODE)

@@ -205,6 +205,15 @@ tegra_pmc_io_pad_power_disable(struct tegra_pmc *pmc, enum tegra_io_pad id)
 }
 #endif /* CONFIG_SOC_TEGRA_PMC */
 
+#if defined(CONFIG_SOC_TEGRA_PMC) && defined(CONFIG_PM_SLEEP)
+bool tegra_pmc_is_lp0_suspend_mode(void);
+#else
+static inline bool tegra_pmc_is_lp0_suspend_mode(void)
+{
+	return false;
+}
+#endif
+
 /* 32-bit ARM platforms only */
 #if defined(CONFIG_ARM)
 bool tegra_pmc_cpu_is_powered(unsigned int cpuid);
