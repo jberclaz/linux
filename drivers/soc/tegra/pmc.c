@@ -5145,10 +5145,18 @@ bool tegra_pmc_core_domain_state_synced(void)
 }
 
 #ifdef CONFIG_PM_SLEEP
+/**
+ * tegra_pmc_get_suspend_mode() - get the system suspend mode
+ *
+ * Return: the mode that the system enters on suspend to RAM, from the
+ * "nvidia,suspend-mode" device tree property, limited to what the SoC and
+ * the bootloader support.
+ */
 enum tegra_suspend_mode tegra_pmc_get_suspend_mode(void)
 {
 	return early_pmc->suspend_mode;
 }
+EXPORT_SYMBOL_GPL(tegra_pmc_get_suspend_mode);
 
 void tegra_pmc_set_suspend_mode(enum tegra_suspend_mode mode)
 {
