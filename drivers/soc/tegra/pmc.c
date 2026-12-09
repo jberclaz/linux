@@ -3710,6 +3710,42 @@ static const char * const tegra30_reset_sources[] = {
 	"LP0"
 };
 
+/* the GPIO wake events of NVIDIA's Tegra30 kernel, with the shared ones */
+static const struct tegra_wake_event tegra30_wake_events[] = {
+	TEGRA_WAKE_GPIO("po5", 0, 0, TEGRA_GPIO(O, 5)),
+	TEGRA_WAKE_GPIO("pv1", 1, 0, TEGRA_GPIO(V, 1)),
+	TEGRA_WAKE_GPIO("pl1", 2, 0, TEGRA_GPIO(L, 1)),
+	TEGRA_WAKE_GPIO("pb6", 3, 0, TEGRA_GPIO(B, 6)),
+	TEGRA_WAKE_GPIO("pn7", 4, 0, TEGRA_GPIO(N, 7)),
+	TEGRA_WAKE_GPIO("pbb6", 5, 0, TEGRA_GPIO(BB, 6)),
+	TEGRA_WAKE_GPIO("pu5", 6, 0, TEGRA_GPIO(U, 5)),
+	TEGRA_WAKE_GPIO("pu6", 7, 0, TEGRA_GPIO(U, 6)),
+	TEGRA_WAKE_GPIO("pc7", 8, 0, TEGRA_GPIO(C, 7)),
+	TEGRA_WAKE_GPIO("ps2", 9, 0, TEGRA_GPIO(S, 2)),
+	TEGRA_WAKE_GPIO("paa1", 10, 0, TEGRA_GPIO(AA, 1)),
+	TEGRA_WAKE_GPIO("pw3", 11, 0, TEGRA_GPIO(W, 3)),
+	TEGRA_WAKE_GPIO("pw2", 12, 0, TEGRA_GPIO(W, 2)),
+	TEGRA_WAKE_GPIO("py6", 13, 0, TEGRA_GPIO(Y, 6)),
+	TEGRA_WAKE_GPIO("pdd3", 14, 0, TEGRA_GPIO(DD, 3)),
+	TEGRA_WAKE_GPIO("pj2", 15, 0, TEGRA_GPIO(J, 2)),
+	TEGRA_WAKE_IRQ("rtc", 16, 2),
+	TEGRA_WAKE_IRQ("kbc", 17, 85),
+	TEGRA_WAKE_IRQ("pmu", 18, 86),
+	TEGRA_WAKE_GPIO("pi5", 23, 0, TEGRA_GPIO(I, 5)),
+	TEGRA_WAKE_GPIO("pv0", 24, 0, TEGRA_GPIO(V, 0)),
+	TEGRA_WAKE_GPIO("ps4", 25, 0, TEGRA_GPIO(S, 4)),
+	TEGRA_WAKE_GPIO("ps5", 26, 0, TEGRA_GPIO(S, 5)),
+	TEGRA_WAKE_GPIO("ps0", 27, 0, TEGRA_GPIO(S, 0)),
+	TEGRA_WAKE_GPIO("ps6", 28, 0, TEGRA_GPIO(S, 6)),
+	TEGRA_WAKE_GPIO("ps7", 29, 0, TEGRA_GPIO(S, 7)),
+	TEGRA_WAKE_GPIO("pn2", 30, 0, TEGRA_GPIO(N, 2)),
+	TEGRA_WAKE_GPIO("po4", 32, 0, TEGRA_GPIO(O, 4)),
+	TEGRA_WAKE_GPIO("pj0", 33, 0, TEGRA_GPIO(J, 0)),
+	TEGRA_WAKE_GPIO("pk2", 34, 0, TEGRA_GPIO(K, 2)),
+	TEGRA_WAKE_GPIO("pi6", 35, 0, TEGRA_GPIO(I, 6)),
+	TEGRA_WAKE_GPIO("pbb1", 36, 0, TEGRA_GPIO(BB, 1)),
+};
+
 static const struct tegra_pmc_soc tegra30_pmc_soc = {
 	.supports_core_domain = true,
 	.num_powergates = ARRAY_SIZE(tegra30_powergates),
@@ -3740,8 +3776,8 @@ static const struct tegra_pmc_soc tegra30_pmc_soc = {
 	.has_blink_output = true,
 	.has_usb_sleepwalk = true,
 	.has_single_mmio_aperture = true,
-	.num_wake_events = ARRAY_SIZE(tegra20_wake_events),
-	.wake_events = tegra20_wake_events,
+	.num_wake_events = ARRAY_SIZE(tegra30_wake_events),
+	.wake_events = tegra30_wake_events,
 	.max_wake_events = 64,
 	.max_wake_vectors = 2,
 };
