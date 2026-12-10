@@ -912,6 +912,8 @@ void tegra_clk_osc_resume(void __iomem *clk_base);
 void tegra_clk_set_pllp_out_cpu(bool enable);
 void tegra_clk_periph_suspend(void);
 void tegra_clk_periph_resume(void);
+void tegra_clk_lp0_suspend(void);
+void tegra_clk_lp0_resume(const u32 *enb_masks, unsigned int num_masks);
 
 
 /* Combined read fence with delay */
