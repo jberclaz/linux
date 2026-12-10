@@ -13,6 +13,8 @@
 #include <linux/pinctrl/pinctrl.h>
 #include <linux/pinctrl/pinmux.h>
 
+#include <soc/tegra/pmc.h>
+
 #include "pinctrl-tegra.h"
 
 /*
@@ -2475,6 +2477,29 @@ static const struct tegra_pinctrl_soc_data tegra30_pinctrl = {
 	.drvtype_in_mux = false,
 };
 
+/*
+ * LP0 powers off the core domain and with it the pinmux and pad control
+ * registers. The other suspend modes keep them.
+ */
+static int tegra30_pinctrl_suspend(struct device *dev)
+{
+	if (!tegra_pmc_is_lp0_suspend_mode())
+		return 0;
+
+	return tegra_pinctrl_suspend(dev);
+}
+
+static int tegra30_pinctrl_resume(struct device *dev)
+{
+	if (!tegra_pmc_is_lp0_suspend_mode())
+		return 0;
+
+	return tegra_pinctrl_resume(dev);
+}
+
+static DEFINE_NOIRQ_DEV_PM_OPS(tegra30_pinctrl_pm, tegra30_pinctrl_suspend,
+			       tegra30_pinctrl_resume);
+
 static int tegra30_pinctrl_probe(struct platform_device *pdev)
 {
 	return tegra_pinctrl_probe(pdev, &tegra30_pinctrl);
@@ -2489,6 +2514,7 @@ static struct platform_driver tegra30_pinctrl_driver = {
 	.driver = {
 		.name = "tegra30-pinctrl",
 		.of_match_table = tegra30_pinctrl_of_match,
+		.pm = pm_sleep_ptr(&tegra30_pinctrl_pm),
 	},
 	.probe = tegra30_pinctrl_probe,
 };

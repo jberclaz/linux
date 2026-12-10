@@ -21,6 +21,7 @@
 #include <linux/tegra-icc.h>
 
 #include <soc/tegra/fuse.h>
+#include <soc/tegra/pmc.h>
 
 #include "mc.h"
 
@@ -1064,7 +1065,40 @@ static int tegra_mc_resume(struct device *dev)
 	return 0;
 }
 
-static DEFINE_SIMPLE_DEV_PM_OPS(tegra_mc_pm_ops, NULL, tegra_mc_resume);
+/*
+ * The SMMU state is lost when the core power domain is powered off, in LP0
+ * (Tegra30 only); the other suspend modes keep it. Restore it in the noirq
+ * phase, before any SMMU client resumes.
+ */
+static bool tegra_mc_smmu_needs_restore(struct tegra_mc *mc)
+{
+	return mc->smmu && tegra_pmc_is_lp0_suspend_mode();
+}
+
+static int tegra_mc_suspend_noirq(struct device *dev)
+{
+	struct tegra_mc *mc = dev_get_drvdata(dev);
+
+	if (tegra_mc_smmu_needs_restore(mc))
+		tegra_smmu_suspend(mc->smmu);
+
+	return 0;
+}
+
+static int tegra_mc_resume_noirq(struct device *dev)
+{
+	struct tegra_mc *mc = dev_get_drvdata(dev);
+
+	if (tegra_mc_smmu_needs_restore(mc))
+		tegra_smmu_resume(mc->smmu);
+
+	return 0;
+}
+
+static const struct dev_pm_ops tegra_mc_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(NULL, tegra_mc_resume)
+	NOIRQ_SYSTEM_SLEEP_PM_OPS(tegra_mc_suspend_noirq, tegra_mc_resume_noirq)
+};
 
 static struct platform_driver tegra_mc_driver = {
 	.driver = {

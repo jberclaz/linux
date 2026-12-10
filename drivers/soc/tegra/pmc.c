@@ -58,6 +58,7 @@
 
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/pinctrl/pinctrl-tegra-io-pad.h>
+#include <dt-bindings/gpio/tegra-gpio.h>
 #include <dt-bindings/gpio/tegra186-gpio.h>
 #include <dt-bindings/gpio/tegra194-gpio.h>
 #include <dt-bindings/gpio/tegra234-gpio.h>
@@ -71,9 +72,11 @@
 #define  PMC_CNTRL_SIDE_EFFECT_LP0	BIT(14) /* LP0 when CPU pwr gated */
 #define  PMC_CNTRL_SYSCLK_OE		BIT(11) /* system clock enable */
 #define  PMC_CNTRL_SYSCLK_POLARITY	BIT(10) /* sys clk polarity */
+#define  PMC_CNTRL_PWRREQ_OE		BIT(9)  /* core power request enable */
 #define  PMC_CNTRL_PWRREQ_POLARITY	BIT(8)
 #define  PMC_CNTRL_BLINK_EN		7
 #define  PMC_CNTRL_MAIN_RST		BIT(4)
+#define  PMC_CNTRL_LATCH_WAKEUPS	BIT(5)
 
 #define PMC_WAKE_MASK			0x0c
 #define PMC_WAKE_LEVEL			0x10
@@ -85,6 +88,7 @@
 #define DPD_SAMPLE			0x020
 #define  DPD_SAMPLE_ENABLE		BIT(0)
 #define  DPD_SAMPLE_DISABLE		(0 << 0)
+#define PMC_DPD_ENABLE			0x024
 
 #define PWRGATE_TOGGLE			0x30
 #define  PWRGATE_TOGGLE_START		BIT(8)
@@ -115,6 +119,9 @@
 #define PMC_USB_DEBOUNCE_DEL		0xec
 #define PMC_USB_AO			0xf0
 
+#define PMC_SCRATCH0			0x050
+#define  PMC_SCRATCH0_WARM_BOOT		BIT(0)
+#define PMC_SCRATCH1			0x054
 #define PMC_SCRATCH37			0x130
 #define PMC_SCRATCH41			0x140
 
@@ -419,6 +426,7 @@ struct tegra_pmc_soc {
 	bool has_usb_sleepwalk;
 	bool supports_core_domain;
 	bool has_single_mmio_aperture;
+	bool supports_lp0;
 };
 
 /**
@@ -444,6 +452,8 @@ struct tegra_pmc_soc {
  * @cpu_pwr_good_en: CPU power good signal is enabled
  * @lp0_vec_phys: physical base address of the LP0 warm boot code
  * @lp0_vec_size: size of the LP0 warm boot code
+ * @lp0_vde_powered: VDE partition powered on for the LP0 wake, to power off on
+ *                   resume
  * @invert_irq: polarity of the PMU IRQ is inverted
  * @powergates_available: Bitmap of available power gates
  * @powergates_lock: mutex for power gate register access
@@ -487,6 +497,7 @@ struct tegra_pmc {
 	bool cpu_pwr_good_en;
 	u32 lp0_vec_phys;
 	u32 lp0_vec_size;
+	bool lp0_vde_powered;
 	bool invert_irq;
 
 	DECLARE_BITMAP(powergates_available, TEGRA_POWERGATE_MAX);
@@ -711,11 +722,24 @@ static int tegra_powergate_set(struct tegra_pmc *pmc, unsigned int id,
 	return err;
 }
 
+static u32 tegra_powergate_clamp_mask(unsigned int id)
+{
+	/*
+	 * Tegra 2 has a bug where PCIE and VDE clamping masks are
+	 * swapped relatively to the partition ids
+	 */
+	if (id == TEGRA_POWERGATE_VDEC)
+		return BIT(TEGRA_POWERGATE_PCIE);
+
+	if (id == TEGRA_POWERGATE_PCIE)
+		return BIT(TEGRA_POWERGATE_VDEC);
+
+	return BIT(id);
+}
+
 static int __tegra_powergate_remove_clamping(struct tegra_pmc *pmc,
 					     unsigned int id)
 {
-	u32 mask;
-
 	mutex_lock(&pmc->powergates_lock);
 
 	/*
@@ -729,18 +753,7 @@ static int __tegra_powergate_remove_clamping(struct tegra_pmc *pmc,
 		}
 	}
 
-	/*
-	 * Tegra 2 has a bug where PCIE and VDE clamping masks are
-	 * swapped relatively to the partition ids
-	 */
-	if (id == TEGRA_POWERGATE_VDEC)
-		mask = (1 << TEGRA_POWERGATE_PCIE);
-	else if (id == TEGRA_POWERGATE_PCIE)
-		mask = (1 << TEGRA_POWERGATE_VDEC);
-	else
-		mask = (1 << id);
-
-	tegra_pmc_writel(pmc, mask, REMOVE_CLAMPING);
+	tegra_pmc_writel(pmc, tegra_powergate_clamp_mask(id), REMOVE_CLAMPING);
 
 out:
 	mutex_unlock(&pmc->powergates_lock);
@@ -1888,6 +1901,9 @@ static int tegra_pmc_parse_dt(struct tegra_pmc *pmc, struct device_node *np)
 
 	pmc->suspend_mode = tegra_pm_validate_suspend_mode(pmc->suspend_mode);
 
+	if (pmc->suspend_mode == TEGRA_SUSPEND_LP0 && !pmc->soc->supports_lp0)
+		pmc->suspend_mode = TEGRA_SUSPEND_LP1;
+
 	if (of_property_read_u32(np, "nvidia,cpu-pwr-good-time", &value))
 		pmc->suspend_mode = TEGRA_SUSPEND_NONE;
 
@@ -2467,6 +2483,172 @@ static int tegra210_pmc_irq_set_type(struct irq_data *data, unsigned int type)
 
 	return 0;
 }
+
+/*
+ * Registers in the 32 kHz domain of the PMC take two 32 kHz cycles to update
+ * after a write (as in NVIDIA's Tegra30 kernel).
+ */
+static void tegra_pmc_32k_writel(struct tegra_pmc *pmc, u32 value,
+				 unsigned long offset)
+{
+	tegra_pmc_writel(pmc, value, offset);
+	udelay(130);
+}
+
+/*
+ * The second set of wake registers, on the SoCs with more than 32 wake events,
+ * has the layout of the first.
+ */
+static unsigned long tegra20_pmc_wake_reg(unsigned long offset,
+					  unsigned int vector)
+{
+	return vector ? offset - PMC_WAKE_MASK + PMC_WAKE2_MASK : offset;
+}
+
+static int tegra20_pmc_irq_set_wake(struct irq_data *data, unsigned int on)
+{
+	struct tegra_pmc *pmc = irq_data_get_irq_chip_data(data);
+	unsigned long offset = tegra20_pmc_wake_reg(PMC_WAKE_MASK,
+						    data->hwirq / 32);
+	u32 value;
+
+	value = tegra_pmc_readl(pmc, offset);
+
+	if (on)
+		value |= BIT(data->hwirq % 32);
+	else
+		value &= ~BIT(data->hwirq % 32);
+
+	tegra_pmc_writel(pmc, value, offset);
+
+	/*
+	 * Events that have a parent interrupt need the wake setting there
+	 * too: the legacy interrupt controller keeps only the wake interrupts
+	 * unmasked during system suspend, and it is what wakes the CPU from
+	 * LP1.
+	 */
+	if (data->parent_data)
+		return irq_chip_set_wake_parent(data, on);
+
+	return 0;
+}
+
+static int tegra20_pmc_irq_set_type(struct irq_data *data, unsigned int type)
+{
+	struct tegra_pmc *pmc = irq_data_get_irq_chip_data(data);
+	unsigned long offset = tegra20_pmc_wake_reg(PMC_WAKE_LEVEL,
+						    data->hwirq / 32);
+	unsigned int bit = data->hwirq % 32;
+	u32 value;
+
+	value = tegra_pmc_readl(pmc, offset);
+
+	switch (type) {
+	case IRQ_TYPE_EDGE_RISING:
+	case IRQ_TYPE_LEVEL_HIGH:
+		value |= BIT(bit);
+		break;
+
+	case IRQ_TYPE_EDGE_FALLING:
+	case IRQ_TYPE_LEVEL_LOW:
+		value &= ~BIT(bit);
+		break;
+
+	case IRQ_TYPE_EDGE_BOTH:
+		/* the level is chosen when the system suspends */
+		set_bit(data->hwirq, pmc->wake_type_dual_edge_map);
+		return 0;
+
+	default:
+		return -EINVAL;
+	}
+
+	clear_bit(data->hwirq, pmc->wake_type_dual_edge_map);
+	tegra_pmc_writel(pmc, value, offset);
+
+	return 0;
+}
+
+/*
+ * The PMC wakes the system on a level. For events that trigger on both edges,
+ * wake on the level opposite to the current one: latch the events that are
+ * asserted at the current wake level and flip their level.
+ */
+static int tegra20_pmc_wake_syscore_suspend(void *data)
+{
+	struct tegra_pmc *pmc = data;
+	unsigned int vectors = pmc->soc->max_wake_vectors;
+	u32 value, status[2], level[2];
+	unsigned long offset;
+	unsigned int i, bit;
+
+	for (i = 0; i < vectors; i++)
+		tegra_pmc_writel(pmc, 0, tegra20_pmc_wake_reg(PMC_SW_WAKE_STATUS, i));
+
+	value = tegra_pmc_readl(pmc, PMC_CNTRL);
+	tegra_pmc_32k_writel(pmc, value | PMC_CNTRL_LATCH_WAKEUPS, PMC_CNTRL);
+	tegra_pmc_32k_writel(pmc, value & ~PMC_CNTRL_LATCH_WAKEUPS, PMC_CNTRL);
+
+	for (i = 0; i < vectors; i++) {
+		status[i] = tegra_pmc_readl(pmc, tegra20_pmc_wake_reg(PMC_SW_WAKE_STATUS, i));
+		level[i] = tegra_pmc_readl(pmc, tegra20_pmc_wake_reg(PMC_WAKE_LEVEL, i));
+	}
+
+	for_each_set_bit(i, pmc->wake_type_dual_edge_map,
+			 pmc->soc->max_wake_events) {
+		bit = i % 32;
+
+		if (status[i / 32] & BIT(bit))
+			level[i / 32] ^= BIT(bit);
+	}
+
+	for (i = 0; i < vectors; i++) {
+		/* clear the wake status of events before the suspend */
+		offset = tegra20_pmc_wake_reg(PMC_WAKE_STATUS, i);
+		value = tegra_pmc_readl(pmc, offset);
+		tegra_pmc_32k_writel(pmc, value, offset);
+
+		offset = tegra20_pmc_wake_reg(PMC_WAKE_LEVEL, i);
+		tegra_pmc_32k_writel(pmc, level[i], offset);
+	}
+
+	return 0;
+}
+
+static void tegra20_pmc_wake_syscore_resume(void *data)
+{
+	struct tegra_pmc *pmc = data;
+	unsigned long offset;
+	u32 status[2];
+	unsigned int i;
+
+	for (i = 0; i < pmc->soc->max_wake_vectors; i++) {
+		offset = tegra20_pmc_wake_reg(PMC_WAKE_STATUS, i);
+		status[i] = tegra_pmc_readl(pmc, offset) &
+			    tegra_pmc_readl(pmc, tegra20_pmc_wake_reg(PMC_WAKE_MASK, i));
+		tegra_pmc_32k_writel(pmc, status[i], offset);
+	}
+
+	/*
+	 * LP0 resets the GPIO controller, which loses the edges of the GPIO
+	 * wake events: deliver their interrupts. Events with a parent
+	 * interrupt stay pending in the interrupt controller.
+	 */
+	for (i = 0; i < pmc->soc->num_wake_events; i++) {
+		const struct tegra_wake_event *event = &pmc->soc->wake_events[i];
+		u32 mask = BIT(event->id % 32);
+
+		if (!event->irq && (status[event->id / 32] & mask))
+			pmc->wake_status[event->id / 32] |= mask;
+	}
+
+	irq_work_queue(&pmc->wake_work);
+}
+
+static const struct syscore_ops tegra20_pmc_wake_syscore_ops = {
+	.suspend = tegra20_pmc_wake_syscore_suspend,
+	.resume = tegra20_pmc_wake_syscore_resume,
+};
 
 static void tegra186_pmc_set_wake_filters(struct tegra_pmc *pmc)
 {
@@ -3454,6 +3636,26 @@ static void tegra20_pmc_setup_irq_polarity(struct tegra_pmc *pmc,
 	tegra_pmc_writel(pmc, value, PMC_CNTRL);
 }
 
+static void tegra20_pmc_init_wake(struct tegra_pmc *pmc)
+{
+	tegra20_pmc_init(pmc);
+
+	/* only LP0 is woken by the PMC */
+	if (pmc->suspend_mode != TEGRA_SUSPEND_LP0)
+		return;
+
+	pmc->syscore.ops = &tegra20_pmc_wake_syscore_ops;
+	pmc->syscore.data = pmc;
+	register_syscore(&pmc->syscore);
+}
+
+/* the wake events of Tegra20, Tegra30 and Tegra114 that are not GPIOs */
+static const struct tegra_wake_event tegra20_wake_events[] = {
+	TEGRA_WAKE_IRQ("rtc", 16, 2),
+	TEGRA_WAKE_IRQ("kbc", 17, 85),
+	TEGRA_WAKE_IRQ("pmu", 18, 86),
+};
+
 static const struct tegra_pmc_soc tegra20_pmc_soc = {
 	.supports_core_domain = true,
 	.num_powergates = ARRAY_SIZE(tegra20_powergates),
@@ -3470,8 +3672,10 @@ static const struct tegra_pmc_soc tegra20_pmc_soc = {
 	.num_pin_descs = 0,
 	.pin_descs = NULL,
 	.regs = &tegra20_pmc_regs,
-	.init = tegra20_pmc_init,
+	.init = tegra20_pmc_init_wake,
 	.setup_irq_polarity = tegra20_pmc_setup_irq_polarity,
+	.irq_set_wake = tegra20_pmc_irq_set_wake,
+	.irq_set_type = tegra20_pmc_irq_set_type,
 	.powergate_set = tegra20_powergate_set,
 	.reset_sources = NULL,
 	.num_reset_sources = 0,
@@ -3482,6 +3686,10 @@ static const struct tegra_pmc_soc tegra20_pmc_soc = {
 	.has_blink_output = true,
 	.has_usb_sleepwalk = true,
 	.has_single_mmio_aperture = true,
+	.num_wake_events = ARRAY_SIZE(tegra20_wake_events),
+	.wake_events = tegra20_wake_events,
+	.max_wake_events = 32,
+	.max_wake_vectors = 1,
 };
 
 static const char * const tegra30_powergates[] = {
@@ -3516,6 +3724,42 @@ static const char * const tegra30_reset_sources[] = {
 	"LP0"
 };
 
+/* the GPIO wake events of NVIDIA's Tegra30 kernel, with the shared ones */
+static const struct tegra_wake_event tegra30_wake_events[] = {
+	TEGRA_WAKE_GPIO("po5", 0, 0, TEGRA_GPIO(O, 5)),
+	TEGRA_WAKE_GPIO("pv1", 1, 0, TEGRA_GPIO(V, 1)),
+	TEGRA_WAKE_GPIO("pl1", 2, 0, TEGRA_GPIO(L, 1)),
+	TEGRA_WAKE_GPIO("pb6", 3, 0, TEGRA_GPIO(B, 6)),
+	TEGRA_WAKE_GPIO("pn7", 4, 0, TEGRA_GPIO(N, 7)),
+	TEGRA_WAKE_GPIO("pbb6", 5, 0, TEGRA_GPIO(BB, 6)),
+	TEGRA_WAKE_GPIO("pu5", 6, 0, TEGRA_GPIO(U, 5)),
+	TEGRA_WAKE_GPIO("pu6", 7, 0, TEGRA_GPIO(U, 6)),
+	TEGRA_WAKE_GPIO("pc7", 8, 0, TEGRA_GPIO(C, 7)),
+	TEGRA_WAKE_GPIO("ps2", 9, 0, TEGRA_GPIO(S, 2)),
+	TEGRA_WAKE_GPIO("paa1", 10, 0, TEGRA_GPIO(AA, 1)),
+	TEGRA_WAKE_GPIO("pw3", 11, 0, TEGRA_GPIO(W, 3)),
+	TEGRA_WAKE_GPIO("pw2", 12, 0, TEGRA_GPIO(W, 2)),
+	TEGRA_WAKE_GPIO("py6", 13, 0, TEGRA_GPIO(Y, 6)),
+	TEGRA_WAKE_GPIO("pdd3", 14, 0, TEGRA_GPIO(DD, 3)),
+	TEGRA_WAKE_GPIO("pj2", 15, 0, TEGRA_GPIO(J, 2)),
+	TEGRA_WAKE_IRQ("rtc", 16, 2),
+	TEGRA_WAKE_IRQ("kbc", 17, 85),
+	TEGRA_WAKE_IRQ("pmu", 18, 86),
+	TEGRA_WAKE_GPIO("pi5", 23, 0, TEGRA_GPIO(I, 5)),
+	TEGRA_WAKE_GPIO("pv0", 24, 0, TEGRA_GPIO(V, 0)),
+	TEGRA_WAKE_GPIO("ps4", 25, 0, TEGRA_GPIO(S, 4)),
+	TEGRA_WAKE_GPIO("ps5", 26, 0, TEGRA_GPIO(S, 5)),
+	TEGRA_WAKE_GPIO("ps0", 27, 0, TEGRA_GPIO(S, 0)),
+	TEGRA_WAKE_GPIO("ps6", 28, 0, TEGRA_GPIO(S, 6)),
+	TEGRA_WAKE_GPIO("ps7", 29, 0, TEGRA_GPIO(S, 7)),
+	TEGRA_WAKE_GPIO("pn2", 30, 0, TEGRA_GPIO(N, 2)),
+	TEGRA_WAKE_GPIO("po4", 32, 0, TEGRA_GPIO(O, 4)),
+	TEGRA_WAKE_GPIO("pj0", 33, 0, TEGRA_GPIO(J, 0)),
+	TEGRA_WAKE_GPIO("pk2", 34, 0, TEGRA_GPIO(K, 2)),
+	TEGRA_WAKE_GPIO("pi6", 35, 0, TEGRA_GPIO(I, 6)),
+	TEGRA_WAKE_GPIO("pbb1", 36, 0, TEGRA_GPIO(BB, 1)),
+};
+
 static const struct tegra_pmc_soc tegra30_pmc_soc = {
 	.supports_core_domain = true,
 	.num_powergates = ARRAY_SIZE(tegra30_powergates),
@@ -3532,8 +3776,10 @@ static const struct tegra_pmc_soc tegra30_pmc_soc = {
 	.num_pin_descs = 0,
 	.pin_descs = NULL,
 	.regs = &tegra20_pmc_regs,
-	.init = tegra20_pmc_init,
+	.init = tegra20_pmc_init_wake,
 	.setup_irq_polarity = tegra20_pmc_setup_irq_polarity,
+	.irq_set_wake = tegra20_pmc_irq_set_wake,
+	.irq_set_type = tegra20_pmc_irq_set_type,
 	.powergate_set = tegra20_powergate_set,
 	.reset_sources = tegra30_reset_sources,
 	.num_reset_sources = ARRAY_SIZE(tegra30_reset_sources),
@@ -3544,6 +3790,11 @@ static const struct tegra_pmc_soc tegra30_pmc_soc = {
 	.has_blink_output = true,
 	.has_usb_sleepwalk = true,
 	.has_single_mmio_aperture = true,
+	.num_wake_events = ARRAY_SIZE(tegra30_wake_events),
+	.wake_events = tegra30_wake_events,
+	.max_wake_events = 64,
+	.max_wake_vectors = 2,
+	.supports_lp0 = true,
 };
 
 static const char * const tegra114_powergates[] = {
@@ -3590,8 +3841,10 @@ static const struct tegra_pmc_soc tegra114_pmc_soc = {
 	.num_pin_descs = 0,
 	.pin_descs = NULL,
 	.regs = &tegra20_pmc_regs,
-	.init = tegra20_pmc_init,
+	.init = tegra20_pmc_init_wake,
 	.setup_irq_polarity = tegra20_pmc_setup_irq_polarity,
+	.irq_set_wake = tegra20_pmc_irq_set_wake,
+	.irq_set_type = tegra20_pmc_irq_set_type,
 	.powergate_set = tegra114_powergate_set,
 	.reset_sources = tegra30_reset_sources,
 	.num_reset_sources = ARRAY_SIZE(tegra30_reset_sources),
@@ -3602,6 +3855,10 @@ static const struct tegra_pmc_soc tegra114_pmc_soc = {
 	.has_blink_output = true,
 	.has_usb_sleepwalk = true,
 	.has_single_mmio_aperture = true,
+	.num_wake_events = ARRAY_SIZE(tegra20_wake_events),
+	.wake_events = tegra20_wake_events,
+	.max_wake_events = 64,
+	.max_wake_vectors = 2,
 };
 
 static const char * const tegra124_powergates[] = {
@@ -5150,12 +5407,65 @@ enum tegra_suspend_mode tegra_pmc_get_suspend_mode(void)
 	return early_pmc->suspend_mode;
 }
 
+/**
+ * tegra_pmc_is_lp0_suspend_mode() - check whether the system suspends to LP0
+ *
+ * Return: true if the system enters LP0 on suspend to RAM, which the device
+ * tree asks for with "nvidia,suspend-mode", the SoC supports and the
+ * bootloader provides the warm boot code for.
+ */
+bool tegra_pmc_is_lp0_suspend_mode(void)
+{
+	return early_pmc->suspend_mode == TEGRA_SUSPEND_LP0;
+}
+EXPORT_SYMBOL_GPL(tegra_pmc_is_lp0_suspend_mode);
+
 void tegra_pmc_set_suspend_mode(enum tegra_suspend_mode mode)
 {
 	if (mode < TEGRA_SUSPEND_NONE || mode >= TEGRA_MAX_SUSPEND_MODE)
 		return;
 
 	early_pmc->suspend_mode = mode;
+}
+
+/*
+ * On the LP0 wake the boot ROM loads the secure boot key into BSEV, in the VDE
+ * partition, without powering the partition on, and unlike a reset the wake
+ * does not power it on either. Power it on before entering LP0, as NVIDIA's
+ * kernels do. This runs with interrupts disabled after all the devices
+ * suspended, so the power domains do not change any more.
+ */
+static void tegra_pmc_lp0_power_up(struct tegra_pmc *pmc)
+{
+	unsigned int id = TEGRA_POWERGATE_VDEC;
+	bool status;
+	int err;
+
+	pmc->lp0_vde_powered = false;
+
+	if (tegra_powergate_state(pmc, id))
+		return;
+
+	tegra_pmc_writel(pmc, PWRGATE_TOGGLE_START | id, PWRGATE_TOGGLE);
+
+	err = read_poll_timeout_atomic(tegra_powergate_state, status, status,
+				       10, 100000, false, pmc, id);
+	if (WARN_ON(err))
+		return;
+
+	tegra_pmc_writel(pmc, tegra_powergate_clamp_mask(id), REMOVE_CLAMPING);
+	pmc->lp0_vde_powered = true;
+}
+
+/* power the VDE partition off again if tegra_pmc_lp0_power_up() powered it on */
+static void tegra_pmc_lp0_power_down(struct tegra_pmc *pmc)
+{
+	unsigned int id = TEGRA_POWERGATE_VDEC;
+
+	if (pmc->lp0_vde_powered && tegra_powergate_state(pmc, id))
+		tegra_pmc_writel(pmc, PWRGATE_TOGGLE_START | id, PWRGATE_TOGGLE);
+
+	pmc->lp0_vde_powered = false;
 }
 
 void tegra_pmc_enter_suspend_mode(enum tegra_suspend_mode mode)
@@ -5170,6 +5480,8 @@ void tegra_pmc_enter_suspend_mode(enum tegra_suspend_mode mode)
 		break;
 
 	case TEGRA_SUSPEND_LP2:
+	case TEGRA_SUSPEND_LP0:
+		/* LP0 keeps the clocks running until the core is powered off */
 		rate = early_pmc->rate;
 		break;
 
@@ -5191,7 +5503,58 @@ void tegra_pmc_enter_suspend_mode(enum tegra_suspend_mode mode)
 	value = tegra_pmc_readl(early_pmc, PMC_CNTRL);
 	value &= ~PMC_CNTRL_SIDE_EFFECT_LP0;
 	value |= PMC_CNTRL_CPU_PWRREQ_OE;
+
+	if (mode != TEGRA_SUSPEND_LP0) {
+		tegra_pmc_writel(early_pmc, value, PMC_CNTRL);
+		return;
+	}
+
+	/*
+	 * On the wake the boot ROM restores SDRAM from the scratch registers
+	 * and runs the warm boot code at SCRATCH1, which starts CPU0 at the
+	 * resume address in SCRATCH41.
+	 */
+	tegra_pmc_32k_writel(early_pmc, early_pmc->lp0_vec_phys, PMC_SCRATCH1);
+	tegra_pmc_32k_writel(early_pmc, tegra_pmc_readl(early_pmc, PMC_SCRATCH0) |
+			     PMC_SCRATCH0_WARM_BOOT, PMC_SCRATCH0);
+
+	tegra_pmc_lp0_power_up(early_pmc);
+
+	/* latch the pad states to keep in deep power down */
+	tegra_pmc_writel(early_pmc, DPD_SAMPLE_ENABLE, DPD_SAMPLE);
+
+	/* let the core power request switch the core supply off */
+	value |= PMC_CNTRL_PWRREQ_OE | PMC_CNTRL_SIDE_EFFECT_LP0;
+	tegra_pmc_32k_writel(early_pmc, value, PMC_CNTRL);
+}
+
+/**
+ * tegra_pmc_exit_suspend_mode() - undo the PMC setup of a suspend mode
+ * @mode: suspend mode that the system resumed from
+ */
+void tegra_pmc_exit_suspend_mode(enum tegra_suspend_mode mode)
+{
+	u32 value;
+
+	if (mode != TEGRA_SUSPEND_LP0)
+		return;
+
+	/*
+	 * The pads keep their latched states until the deep power down is
+	 * cleared, which also completes the deep sleep cycle (TRM).
+	 */
+	tegra_pmc_writel(early_pmc, 0, PMC_DPD_ENABLE);
+	tegra_pmc_writel(early_pmc, DPD_SAMPLE_DISABLE, DPD_SAMPLE);
+
+	value = tegra_pmc_readl(early_pmc, PMC_SCRATCH0);
+	tegra_pmc_32k_writel(early_pmc, value & ~PMC_SCRATCH0_WARM_BOOT,
+			     PMC_SCRATCH0);
+
+	value = tegra_pmc_readl(early_pmc, PMC_CNTRL);
+	value &= ~(PMC_CNTRL_SIDE_EFFECT_LP0 | PMC_CNTRL_PWRREQ_OE);
 	tegra_pmc_writel(early_pmc, value, PMC_CNTRL);
+
+	tegra_pmc_lp0_power_down(early_pmc);
 }
 #endif /* CONFIG_PM_SLEEP */
 

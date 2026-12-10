@@ -71,8 +71,14 @@ ENTRY(tegra_resume)
 	bl	tegra_resume_trusted_foundations
 
 #ifdef CONFIG_CACHE_L2X0
-	/* L2 cache resume & re-enable */
-	bl	l2c310_early_resume
+	/*
+	 * L2 cache resume & re-enable. Not after LP0: the L2 RAM lost its
+	 * contents and the early resume does not invalidate it, so leave the
+	 * L2 disabled for outer_resume().
+	 */
+	mov32	r0, TEGRA_PMC_BASE
+	tegra_check_lp0 r0, r1
+	bleq	l2c310_early_resume
 #endif
 end_ca9_scu_l2_resume:
 	mov32	r9, 0xc0f
@@ -91,12 +97,23 @@ ENDPROC(tegra_resume)
  *	Corrupted registers: r1, r2
  */
 ENTRY(tegra_resume_trusted_foundations)
-	/* Check whether Trusted Foundations firmware presents. */
+	/*
+	 * Check whether Trusted Foundations firmware presents. After LP0 the
+	 * copy of the reset handler data in IRAM is gone until the reset
+	 * handler is copied there again: use the kernel's copy then (the MMU
+	 * is off and adr is PC-relative).
+	 */
+	mov32	r2, TEGRA_PMC_BASE
+	tegra_check_lp0 r2, r1
+	bne	1f
 	mov32	r2, TEGRA_IRAM_BASE + TEGRA_IRAM_RESET_HANDLER_OFFSET
 	ldr	r1, =__tegra_cpu_reset_handler_data_offset + \
 							RESET_DATA(TF_PRESENT)
 	ldr	r1, [r2, r1]
-	cmp	r1, #0
+	b	2f
+1:	adr	r2, __tegra_cpu_reset_handler_data
+	ldr	r1, [r2, #RESET_DATA(TF_PRESENT)]
+2:	cmp	r1, #0
 	reteq	lr
 
  .arch_extension sec
