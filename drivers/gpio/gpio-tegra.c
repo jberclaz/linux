@@ -806,9 +806,9 @@ static int tegra_gpio_probe(struct platform_device *pdev)
 		chip = &tegra210_gpio_irq_chip;
 	} else if (tegra_pmc_is_lp0_suspend_mode()) {
 		/*
-		 * The PMC wakes the system from LP0 (Tegra30 only): make it
-		 * the parent, so that the wake setting of a GPIO interrupt
-		 * reaches its wake event.
+		 * The PMC wakes the system from LP0: make it the parent, so
+		 * that the wake setting of a GPIO interrupt reaches its wake
+		 * event.
 		 */
 		np = of_find_compatible_node(NULL, NULL, "nvidia,tegra30-pmc");
 	}
