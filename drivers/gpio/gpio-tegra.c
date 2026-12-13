@@ -683,12 +683,12 @@ static void tegra_gpio_unlink_pinctrl(void *link)
 
 /*
  * The GPIO controller and the pin controller drive the same pins. When the
- * SoC core loses power during system suspend (LP0, Tegra30 only), both lose
- * their state. If the pin controller restores its state first, the pins that
- * are used as GPIOs are briefly driven by their special function, which can
- * reset a device such as a WiFi chip. Make the pin controller a consumer of
- * the GPIO controller, so that the GPIO state is restored first, as the
- * device probe order does not guarantee that.
+ * SoC core loses power during system suspend to LP0, both lose their state.
+ * If the pin controller restores its state first, the pins that are used as
+ * GPIOs are briefly driven by their special function, which can reset a
+ * device such as a WiFi chip. Make the pin controller a consumer of the GPIO
+ * controller, so that the GPIO state is restored first, as the device probe
+ * order does not guarantee that.
  */
 static int tegra_gpio_link_pinctrl(struct tegra_gpio_info *tgi)
 {
