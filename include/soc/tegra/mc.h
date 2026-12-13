@@ -255,6 +255,7 @@ struct tegra_mc {
 
 	bool bwmgr_mrq_supported;
 	struct reset_controller_dev reset;
+	unsigned long *hotreset_state;
 
 	struct icc_provider provider;
 
