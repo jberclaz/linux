@@ -107,6 +107,18 @@ void __init tegra_fixed_clk_init(struct tegra_clk *tegra_clks)
 	}
 }
 
+/**
+ * tegra_clk_osc_suspend() - save the oscillator control
+ * @clk_base: base of the clock and reset controller
+ *
+ * Save the oscillator control for tegra_clk_osc_resume(). tegra_osc_clk_init()
+ * saves it at boot, but Tegra20 sets up its oscillator without it.
+ */
+void tegra_clk_osc_suspend(void __iomem *clk_base)
+{
+	osc_ctrl_ctx = readl_relaxed(clk_base + OSC_CTRL) & OSC_CTRL_MASK;
+}
+
 void tegra_clk_osc_resume(void __iomem *clk_base)
 {
 	u32 val;
