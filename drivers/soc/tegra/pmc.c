@@ -427,6 +427,7 @@ struct tegra_pmc_soc {
 	bool supports_core_domain;
 	bool has_single_mmio_aperture;
 	bool supports_lp0;
+	bool lp0_keeps_clocks;
 };
 
 /**
@@ -3714,6 +3715,7 @@ static const struct tegra_pmc_soc tegra20_pmc_soc = {
 	.wake_events = tegra20_wake_events,
 	.max_wake_events = 32,
 	.max_wake_vectors = 1,
+	.supports_lp0 = true,
 };
 
 static const char * const tegra30_powergates[] = {
@@ -3819,6 +3821,7 @@ static const struct tegra_pmc_soc tegra30_pmc_soc = {
 	.max_wake_events = 64,
 	.max_wake_vectors = 2,
 	.supports_lp0 = true,
+	.lp0_keeps_clocks = true,
 };
 
 static const char * const tegra114_powergates[] = {
@@ -5531,13 +5534,22 @@ void tegra_pmc_enter_suspend_mode(enum tegra_suspend_mode mode)
 	u32 value;
 
 	switch (mode) {
+	case TEGRA_SUSPEND_LP0:
+		/*
+		 * Tegra30 keeps the clocks running in LP0 until the core is
+		 * powered off; Tegra20 switches to the 32 kHz clock, as in LP1.
+		 */
+		if (early_pmc->soc->lp0_keeps_clocks) {
+			rate = early_pmc->rate;
+			break;
+		}
+
+		fallthrough;
 	case TEGRA_SUSPEND_LP1:
 		rate = 32768;
 		break;
 
 	case TEGRA_SUSPEND_LP2:
-	case TEGRA_SUSPEND_LP0:
-		/* LP0 keeps the clocks running until the core is powered off */
 		rate = early_pmc->rate;
 		break;
 
