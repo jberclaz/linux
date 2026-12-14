@@ -609,7 +609,7 @@ static const struct irq_chip tegra_gpio_irq_chip = {
 	.flags			= IRQCHIP_IMMUTABLE,
 };
 
-static const struct irq_chip tegra210_gpio_irq_chip = {
+static const struct irq_chip tegra_gpio_pmc_irq_chip = {
 	.irq_shutdown		= tegra_gpio_irq_shutdown,
 	.irq_ack		= tegra_gpio_irq_ack,
 	.irq_mask		= tegra_gpio_irq_mask,
@@ -672,6 +672,9 @@ static const struct dev_pm_ops tegra_gpio_pm_ops = {
 };
 
 static const struct of_device_id tegra_pmc_of_match[] = {
+	{ .compatible = "nvidia,tegra20-pmc" },
+	{ .compatible = "nvidia,tegra30-pmc" },
+	{ .compatible = "nvidia,tegra114-pmc" },
 	{ .compatible = "nvidia,tegra210-pmc" },
 	{ /* sentinel */ }
 };
@@ -724,7 +727,6 @@ static int tegra_gpio_probe(struct platform_device *pdev)
 {
 	struct tegra_gpio_bank *bank;
 	struct tegra_gpio_info *tgi;
-	const struct irq_chip *chip = &tegra_gpio_irq_chip;
 	struct gpio_irq_chip *irq;
 	struct device_node *np;
 	unsigned int i, j;
@@ -801,27 +803,22 @@ static int tegra_gpio_probe(struct platform_device *pdev)
 	irq->num_parents = tgi->bank_count;
 	irq->parents = tgi->irqs;
 
+	/*
+	 * The PMC wakes the system from deep sleep: make it the parent, so
+	 * that the wake setting of a GPIO interrupt reaches its wake event.
+	 */
 	np = of_find_matching_node(NULL, tegra_pmc_of_match);
-	if (np) {
-		chip = &tegra210_gpio_irq_chip;
-	} else if (tegra_pmc_is_lp0_suspend_mode()) {
-		/*
-		 * The PMC wakes the system from LP0: make it the parent, so
-		 * that the wake setting of a GPIO interrupt reaches its wake
-		 * event.
-		 */
-		np = of_find_compatible_node(NULL, NULL, "nvidia,tegra30-pmc");
-	}
-
 	if (np) {
 		irq->parent_domain = irq_find_host(np);
 		of_node_put(np);
 
 		if (!irq->parent_domain)
 			return -EPROBE_DEFER;
-	}
 
-	gpio_irq_chip_set_chip(irq, chip);
+		gpio_irq_chip_set_chip(irq, &tegra_gpio_pmc_irq_chip);
+	} else {
+		gpio_irq_chip_set_chip(irq, &tegra_gpio_irq_chip);
+	}
 
 	tgi->regs = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(tgi->regs))
