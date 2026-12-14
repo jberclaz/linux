@@ -12,7 +12,9 @@
 #include <linux/platform_device.h>
 #include <linux/clk/tegra.h>
 #include <linux/delay.h>
+#include <linux/syscore_ops.h>
 #include <dt-bindings/clock/tegra20-car.h>
+#include <soc/tegra/pmc.h>
 
 #include "clk.h"
 #include "clk-id.h"
@@ -287,7 +289,8 @@ static struct tegra_clk_pll_params pll_c_params = {
 	.lock_enable_bit_idx = PLL_MISC_LOCK_ENABLE,
 	.lock_delay = 300,
 	.freq_table = pll_c_freq_table,
-	.flags = TEGRA_PLL_HAS_CPCON | TEGRA_PLL_HAS_LOCK_ENABLE,
+	.flags = TEGRA_PLL_HAS_CPCON | TEGRA_PLL_HAS_LOCK_ENABLE |
+		 TEGRA_PLL_RESTORE_IF_CHANGED,
 };
 
 static struct tegra_clk_pll_params pll_m_params = {
@@ -337,7 +340,8 @@ static struct tegra_clk_pll_params pll_a_params = {
 	.lock_enable_bit_idx = PLL_MISC_LOCK_ENABLE,
 	.lock_delay = 300,
 	.freq_table = pll_a_freq_table,
-	.flags = TEGRA_PLL_HAS_CPCON | TEGRA_PLL_HAS_LOCK_ENABLE,
+	.flags = TEGRA_PLL_HAS_CPCON | TEGRA_PLL_HAS_LOCK_ENABLE |
+		 TEGRA_PLL_RESTORE_IF_CHANGED,
 };
 
 static struct tegra_clk_pll_params pll_d_params = {
@@ -353,7 +357,8 @@ static struct tegra_clk_pll_params pll_d_params = {
 	.lock_enable_bit_idx = PLLDU_MISC_LOCK_ENABLE,
 	.lock_delay = 1000,
 	.freq_table = pll_d_freq_table,
-	.flags = TEGRA_PLL_HAS_CPCON | TEGRA_PLL_HAS_LOCK_ENABLE,
+	.flags = TEGRA_PLL_HAS_CPCON | TEGRA_PLL_HAS_LOCK_ENABLE |
+		 TEGRA_PLL_RESTORE_IF_CHANGED,
 };
 
 static const struct pdiv_map pllu_p[] = {
@@ -392,7 +397,8 @@ static struct tegra_clk_pll_params pll_x_params = {
 	.lock_enable_bit_idx = PLL_MISC_LOCK_ENABLE,
 	.lock_delay = 300,
 	.freq_table = pll_x_freq_table,
-	.flags = TEGRA_PLL_HAS_CPCON | TEGRA_PLL_HAS_LOCK_ENABLE,
+	.flags = TEGRA_PLL_HAS_CPCON | TEGRA_PLL_HAS_LOCK_ENABLE |
+		 TEGRA_PLL_RESTORE_IF_CHANGED,
 	.pre_rate_change = tegra_cclk_pre_pllx_rate_change,
 	.post_rate_change = tegra_cclk_post_pllx_rate_change,
 };
@@ -999,6 +1005,51 @@ static void tegra20_cpu_clock_resume(void)
 	writel(tegra20_cpu_clk_sctx.clk_csite_src,
 					clk_base + CLK_SOURCE_CSITE);
 }
+
+/*
+ * The clocks of each CLK_OUT_ENB register that NVIDIA's Tegra20 kernel
+ * enables before it restores the clock sources: all of them, without the
+ * reserved bits (TRM 5.4.5-5.4.7). The TRM leaves out bit 12 of
+ * CLK_OUT_ENB_U, the LA clock.
+ */
+static const u32 tegra20_clk_enb_masks[] = {
+	/* L */ U32_MAX & ~(GENMASK(2, 1) | BIT(30)),
+	/* H */ U32_MAX & ~(BIT(3) | BIT(24)),
+	/* U */ U32_MAX & ~(BIT(10) | GENMASK(19, 13) | BIT(27) | BIT(31)),
+};
+
+/*
+ * PLLX and the CPU burst policy come back through tegra20_cpu_clock_resume()
+ * after LP0; restore everything else here.
+ */
+static int tegra20_clk_suspend(void *data)
+{
+	/* the other suspend modes keep the clock and reset controller */
+	if (!tegra_pmc_is_lp0_suspend_mode())
+		return 0;
+
+	tegra_clk_lp0_suspend();
+
+	return 0;
+}
+
+static void tegra20_clk_resume(void *data)
+{
+	if (!tegra_pmc_is_lp0_suspend_mode())
+		return;
+
+	tegra_clk_lp0_resume(tegra20_clk_enb_masks,
+			     ARRAY_SIZE(tegra20_clk_enb_masks));
+}
+
+static const struct syscore_ops tegra20_clk_syscore_ops = {
+	.suspend = tegra20_clk_suspend,
+	.resume = tegra20_clk_resume,
+};
+
+static struct syscore tegra20_clk_syscore = {
+	.ops = &tegra20_clk_syscore_ops,
+};
 #endif
 
 static struct tegra_cpu_car_ops tegra20_cpu_car_ops = {
@@ -1161,6 +1212,10 @@ static void __init tegra20_clock_init(struct device_node *np)
 	tegra_add_of_provider(np, tegra20_clk_src_onecell_get);
 
 	tegra_cpu_car_ops = &tegra20_cpu_car_ops;
+
+#ifdef CONFIG_PM_SLEEP
+	register_syscore(&tegra20_clk_syscore);
+#endif
 }
 CLK_OF_DECLARE_DRIVER(tegra20, "nvidia,tegra20-car", tegra20_clock_init);
 
