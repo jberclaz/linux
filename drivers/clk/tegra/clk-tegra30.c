@@ -1209,8 +1209,8 @@ static void tegra30_cpu_clock_resume(void)
 /*
  * The clocks of each CLK_OUT_ENB register that NVIDIA's Tegra30 kernel
  * enables before it restores the clock sources: all of them, without the
- * reserved bits. The TRM leaves out bits 31:30 of CLK_OUT_ENB_V; bit 31 is
- * the SE clock.
+ * reserved bits (TRM 6.5.5-6.5.7, 6.5.107 and 6.5.108). The TRM leaves out
+ * bits 31:30 of CLK_OUT_ENB_V; bit 31 is the SE clock.
  */
 static const u32 tegra30_clk_enb_masks[] = {
 	/* L */ U32_MAX & ~(GENMASK(3, 1) | BIT(25)),
