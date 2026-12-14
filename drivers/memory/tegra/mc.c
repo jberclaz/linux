@@ -1078,7 +1078,8 @@ static int tegra_mc_resume(struct device *dev)
  * The hot reset of a client stays asserted while its power domain is off, so
  * that powering the domain on skips the DMA flush: a client that is powered
  * off never reports its flush as done. Re-assert the hot resets that were
- * asserted before LP0, which keeps the DMA of their clients blocked.
+ * asserted before LP0, without the flush, which keeps the DMA of their
+ * clients blocked.
  */
 static void tegra_mc_hotreset_save(struct tegra_mc *mc)
 {
@@ -1101,8 +1102,12 @@ static void tegra_mc_hotreset_restore(struct tegra_mc *mc)
 	if (!mc->hotreset_state)
 		return;
 
-	for_each_set_bit(i, mc->hotreset_state, mc->soc->num_resets)
+	for_each_set_bit(i, mc->hotreset_state, mc->soc->num_resets) {
 		ops->block_dma(mc, &mc->soc->resets[i]);
+
+		if (ops->hotreset_assert)
+			ops->hotreset_assert(mc, &mc->soc->resets[i]);
+	}
 }
 
 /*

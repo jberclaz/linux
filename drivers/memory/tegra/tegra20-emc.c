@@ -27,6 +27,7 @@
 
 #include <soc/tegra/common.h>
 #include <soc/tegra/fuse.h>
+#include <soc/tegra/pmc.h>
 
 #include "../jedec_ddr.h"
 #include "../of_memory.h"
@@ -202,6 +203,7 @@ struct tegra_emc {
 	} debugfs;
 
 	struct tegra_emc_rate_requests reqs;
+	unsigned long boot_rate;
 
 	struct devfreq_simple_ondemand_data ondemand_data;
 
@@ -1132,6 +1134,13 @@ static int tegra20_emc_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, emc);
 	tegra_emc_rate_requests_init(&emc->reqs, &pdev->dev);
+
+	/*
+	 * The rate set up by the bootloader from the BCT: the EMC clock rate
+	 * cannot change before this driver registers its clock callbacks.
+	 */
+	emc->boot_rate = clk_get_rate(emc->clk);
+
 	tegra20_emc_debugfs_init(emc);
 	tegra20_emc_interconnect_init(emc);
 	tegra20_emc_devfreq_init(emc);
@@ -1146,6 +1155,58 @@ static int tegra20_emc_probe(struct platform_device *pdev)
 	return 0;
 }
 
+/*
+ * On an LP0 exit the boot ROM brings SDRAM back with the timing of the BCT, at
+ * the rate of the bootloader. Suspend at that rate, so that the clock, the
+ * timing state of this driver and the hardware agree after the wake. The other
+ * suspend modes keep the EMC state and resume at any rate.
+ */
+static int tegra20_emc_suspend(struct device *dev)
+{
+	struct tegra_emc *emc = dev_get_drvdata(dev);
+	int err;
+
+	if (!tegra_pmc_is_lp0_suspend_mode())
+		return 0;
+
+	err = tegra_emc_rate_requests_suspend(&emc->reqs, emc->boot_rate);
+	if (err) {
+		dev_err(emc->dev, "failed to set suspend rate: %d\n", err);
+		return err;
+	}
+
+	/* take exclusive control over the clock's rate */
+	err = clk_rate_exclusive_get(emc->clk);
+	if (err) {
+		dev_err(emc->dev, "failed to acquire clk: %d\n", err);
+		tegra_emc_rate_requests_resume(&emc->reqs);
+		return err;
+	}
+
+	return 0;
+}
+
+static int tegra20_emc_resume(struct device *dev)
+{
+	struct tegra_emc *emc = dev_get_drvdata(dev);
+
+	if (!tegra_pmc_is_lp0_suspend_mode())
+		return 0;
+
+	/*
+	 * The warm boot restores the BCT values of the EMC registers: set up
+	 * the EMC-CAR handshake and the interrupts again before any rate change.
+	 */
+	emc_setup_hw(emc);
+
+	clk_rate_exclusive_put(emc->clk);
+
+	return tegra_emc_rate_requests_resume(&emc->reqs);
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(tegra20_emc_pm_ops, tegra20_emc_suspend,
+				tegra20_emc_resume);
+
 static const struct of_device_id tegra20_emc_of_match[] = {
 	{ .compatible = "nvidia,tegra20-emc", },
 	{},
@@ -1157,6 +1218,7 @@ static struct platform_driver tegra20_emc_driver = {
 	.driver = {
 		.name = "tegra20-emc",
 		.of_match_table = tegra20_emc_of_match,
+		.pm = pm_sleep_ptr(&tegra20_emc_pm_ops),
 		.suppress_bind_attrs = true,
 		.sync_state = icc_sync_state,
 	},

@@ -226,6 +226,7 @@ static u32 misc_clk_enb_ctx, clk_mask_arm_ctx, sclk_div_ctx, sys_rate_ctx;
  */
 void tegra_clk_lp0_suspend(void)
 {
+	tegra_clk_osc_suspend(clk_base);
 	clk_save_context();
 
 	misc_clk_enb_ctx = readl_relaxed(clk_base + MISC_CLK_ENB);
