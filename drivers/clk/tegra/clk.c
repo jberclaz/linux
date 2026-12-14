@@ -210,6 +210,73 @@ void tegra_clk_periph_resume(void)
 	fence_udelay(2, clk_base);
 }
 
+#define SUPER_SCLK_DIVIDER	0x02c
+#define SYSTEM_CLK_RATE		0x030
+#define CLK_MASK_ARM		0x44
+#define MISC_CLK_ENB		0x48
+
+static u32 misc_clk_enb_ctx, clk_mask_arm_ctx, sclk_div_ctx, sys_rate_ctx;
+
+/**
+ * tegra_clk_lp0_suspend() - save the clock state before LP0
+ *
+ * LP0 powers off the core domain and with it the clock and reset controller.
+ * Save the clocks, the system clock dividers and the enable and reset state
+ * of the peripherals for tegra_clk_lp0_resume().
+ */
+void tegra_clk_lp0_suspend(void)
+{
+	clk_save_context();
+
+	misc_clk_enb_ctx = readl_relaxed(clk_base + MISC_CLK_ENB);
+	clk_mask_arm_ctx = readl_relaxed(clk_base + CLK_MASK_ARM);
+	sclk_div_ctx = readl_relaxed(clk_base + SUPER_SCLK_DIVIDER);
+	sys_rate_ctx = readl_relaxed(clk_base + SYSTEM_CLK_RATE);
+
+	tegra_clk_periph_suspend();
+}
+
+/**
+ * tegra_clk_lp0_resume() - restore the clock state after LP0
+ * @enb_masks: peripheral clocks that may be enabled, one mask per bank from L
+ * @num_masks: number of masks
+ *
+ * The boot ROM and the warm boot code bring back the oscillator, PLLM for
+ * SDRAM, PLLP and the CPU clock; everything else is at its reset value.
+ * Restore the state saved by tegra_clk_lp0_suspend().
+ */
+void tegra_clk_lp0_resume(const u32 *enb_masks, unsigned int num_masks)
+{
+	unsigned int i;
+
+	tegra_clk_osc_resume(clk_base);
+
+	writel_relaxed(misc_clk_enb_ctx, clk_base + MISC_CLK_ENB);
+	writel_relaxed(clk_mask_arm_ctx, clk_base + CLK_MASK_ARM);
+
+	/*
+	 * The system clock divider and the AHB and APB clock dividers and
+	 * gates: hclk and pclk are generic clocks without a restore op.
+	 */
+	writel_relaxed(sclk_div_ctx, clk_base + SUPER_SCLK_DIVIDER);
+	writel_relaxed(sys_rate_ctx, clk_base + SYSTEM_CLK_RATE);
+	fence_udelay(2, clk_base);
+
+	/*
+	 * Enable the peripheral clocks before restoring their sources and
+	 * dividers, as recommended by the clock programming sequence.
+	 */
+	for (i = 0; i < num_masks && i < periph_banks; i++)
+		writel_relaxed(enb_masks[i], clk_base + periph_regs[i].enb_reg);
+	fence_udelay(2, clk_base);
+
+	/* PLLs, PLL outputs, system and peripheral clocks */
+	clk_restore_context();
+
+	/* enable and reset state of the peripherals */
+	tegra_clk_periph_resume();
+}
+
 static int tegra_clk_periph_ctx_init(int banks)
 {
 	periph_state_ctx = kzalloc_objs(*periph_state_ctx, 2 * banks);

@@ -296,6 +296,8 @@ struct tegra_clk_pll;
  * TEGRA_PLLMB - PLLMB has should be treated similar to PLLM. This
  *     flag indicated that it is PLLMB.
  * TEGRA_PLL_VCO_OUT - Used to indicate that the PLL has a VCO output
+ * TEGRA_PLL_RESTORE_IF_CHANGED - When restoring the context, program the
+ *     rate only if the PLL does not run at it already.
  */
 struct tegra_clk_pll_params {
 	unsigned long	input_min;
@@ -364,6 +366,7 @@ struct tegra_clk_pll_params {
 #define TEGRA_MDIV_NEW BIT(11)
 #define TEGRA_PLLMB BIT(12)
 #define TEGRA_PLL_VCO_OUT BIT(13)
+#define TEGRA_PLL_RESTORE_IF_CHANGED BIT(14)
 
 /**
  * struct tegra_clk_pll - Tegra PLL clock
@@ -909,6 +912,8 @@ void tegra_clk_osc_resume(void __iomem *clk_base);
 void tegra_clk_set_pllp_out_cpu(bool enable);
 void tegra_clk_periph_suspend(void);
 void tegra_clk_periph_resume(void);
+void tegra_clk_lp0_suspend(void);
+void tegra_clk_lp0_resume(const u32 *enb_masks, unsigned int num_masks);
 
 
 /* Combined read fence with delay */

@@ -3,6 +3,7 @@
  * Copyright (C) 2014-2026 NVIDIA CORPORATION.  All rights reserved.
  */
 
+#include <linux/bitmap.h>
 #include <linux/cleanup.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
@@ -21,6 +22,7 @@
 #include <linux/tegra-icc.h>
 
 #include <soc/tegra/fuse.h>
+#include <soc/tegra/pmc.h>
 
 #include "mc.h"
 
@@ -362,6 +364,14 @@ static int tegra_mc_reset_setup(struct tegra_mc *mc)
 	mc->reset.of_node = mc->dev->of_node;
 	mc->reset.of_reset_n_cells = 1;
 	mc->reset.nr_resets = mc->soc->num_resets;
+
+	if (mc->soc->reset_ops->reset_status && mc->soc->reset_ops->block_dma) {
+		mc->hotreset_state = devm_bitmap_zalloc(mc->dev,
+							mc->soc->num_resets,
+							GFP_KERNEL);
+		if (!mc->hotreset_state)
+			return -ENOMEM;
+	}
 
 	err = reset_controller_register(&mc->reset);
 	if (err < 0)
@@ -1064,7 +1074,77 @@ static int tegra_mc_resume(struct device *dev)
 	return 0;
 }
 
-static DEFINE_SIMPLE_DEV_PM_OPS(tegra_mc_pm_ops, NULL, tegra_mc_resume);
+/*
+ * The hot reset of a client stays asserted while its power domain is off, so
+ * that powering the domain on skips the DMA flush: a client that is powered
+ * off never reports its flush as done. Re-assert the hot resets that were
+ * asserted before LP0, which keeps the DMA of their clients blocked.
+ */
+static void tegra_mc_hotreset_save(struct tegra_mc *mc)
+{
+	const struct tegra_mc_reset_ops *ops = mc->soc->reset_ops;
+	unsigned int i;
+
+	if (!mc->hotreset_state)
+		return;
+
+	for (i = 0; i < mc->soc->num_resets; i++)
+		assign_bit(i, mc->hotreset_state,
+			   ops->reset_status(mc, &mc->soc->resets[i]));
+}
+
+static void tegra_mc_hotreset_restore(struct tegra_mc *mc)
+{
+	const struct tegra_mc_reset_ops *ops = mc->soc->reset_ops;
+	unsigned int i;
+
+	if (!mc->hotreset_state)
+		return;
+
+	for_each_set_bit(i, mc->hotreset_state, mc->soc->num_resets)
+		ops->block_dma(mc, &mc->soc->resets[i]);
+}
+
+/*
+ * The MC state is lost when the core power domain is powered off, in LP0;
+ * the other suspend modes keep it. Restore it in the noirq phase, before any
+ * memory client resumes and before genpd powers the domains of the clients
+ * back on.
+ */
+static int tegra_mc_suspend_noirq(struct device *dev)
+{
+	struct tegra_mc *mc = dev_get_drvdata(dev);
+
+	if (!tegra_pmc_is_lp0_suspend_mode())
+		return 0;
+
+	tegra_mc_hotreset_save(mc);
+
+	if (mc->smmu)
+		tegra_smmu_suspend(mc->smmu);
+
+	return 0;
+}
+
+static int tegra_mc_resume_noirq(struct device *dev)
+{
+	struct tegra_mc *mc = dev_get_drvdata(dev);
+
+	if (!tegra_pmc_is_lp0_suspend_mode())
+		return 0;
+
+	tegra_mc_hotreset_restore(mc);
+
+	if (mc->smmu)
+		tegra_smmu_resume(mc->smmu);
+
+	return 0;
+}
+
+static const struct dev_pm_ops tegra_mc_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(NULL, tegra_mc_resume)
+	NOIRQ_SYSTEM_SLEEP_PM_OPS(tegra_mc_suspend_noirq, tegra_mc_resume_noirq)
+};
 
 static struct platform_driver tegra_mc_driver = {
 	.driver = {

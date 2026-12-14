@@ -23,6 +23,7 @@ void tegra_emc_rate_requests_init(struct tegra_emc_rate_requests *reqs,
 
 	mutex_init(&reqs->rate_lock);
 	reqs->dev = dev;
+	reqs->suspended = false;
 
 	for (i = 0; i < TEGRA_EMC_RATE_TYPE_MAX; i++) {
 		reqs->requested_rate[i].min_rate = 0;
@@ -63,11 +64,13 @@ static int tegra_emc_request_rate(struct tegra_emc_rate_requests *reqs,
 
 	/*
 	 * EMC rate-changes should go via OPP API because it manages voltage
-	 * changes.
+	 * changes. While the system is suspending, only record the request.
 	 */
-	err = dev_pm_opp_set_rate(reqs->dev, min_rate);
-	if (err)
-		return err;
+	if (!reqs->suspended) {
+		err = dev_pm_opp_set_rate(reqs->dev, min_rate);
+		if (err)
+			return err;
+	}
 
 	reqs->requested_rate[type].min_rate = new_min_rate;
 	reqs->requested_rate[type].max_rate = new_max_rate;
@@ -138,6 +141,60 @@ int tegra_emc_set_max_rate(struct tegra_emc_rate_requests *reqs,
 	return ret;
 }
 EXPORT_SYMBOL_GPL(tegra_emc_set_max_rate);
+
+/**
+ * tegra_emc_rate_requests_suspend() - Hold a fixed rate for system suspend
+ * @reqs: rate request tracking state
+ * @rate: rate in Hz to suspend at
+ *
+ * Applies @rate through the OPP API and keeps it until
+ * tegra_emc_rate_requests_resume(): requests made in between are recorded
+ * but not applied.
+ *
+ * Context: Sleeps.
+ *
+ * Return: %0 on success, or the error from setting the rate.
+ */
+int tegra_emc_rate_requests_suspend(struct tegra_emc_rate_requests *reqs,
+				    unsigned long rate)
+{
+	int ret;
+
+	mutex_lock(&reqs->rate_lock);
+	ret = dev_pm_opp_set_rate(reqs->dev, rate);
+	if (!ret)
+		reqs->suspended = true;
+	mutex_unlock(&reqs->rate_lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(tegra_emc_rate_requests_suspend);
+
+/**
+ * tegra_emc_rate_requests_resume() - Apply the rate requests again
+ * @reqs: rate request tracking state
+ *
+ * Ends tegra_emc_rate_requests_suspend() and applies the rate that the
+ * current requests ask for.
+ *
+ * Context: Sleeps.
+ *
+ * Return: %0 on success, or the error from setting the rate.
+ */
+int tegra_emc_rate_requests_resume(struct tegra_emc_rate_requests *reqs)
+{
+	struct tegra_emc_rate_request *req = &reqs->requested_rate[0];
+	int ret;
+
+	mutex_lock(&reqs->rate_lock);
+	reqs->suspended = false;
+	/* requesting one type again applies the rate of all the requests */
+	ret = tegra_emc_request_rate(reqs, req->min_rate, req->max_rate, 0);
+	mutex_unlock(&reqs->rate_lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(tegra_emc_rate_requests_resume);
 
 MODULE_DESCRIPTION("NVIDIA Tegra EMC common code");
 MODULE_LICENSE("GPL");

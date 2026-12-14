@@ -28,7 +28,7 @@
 
 static bool is_enabled;
 
-static void __init tegra_cpu_reset_handler_set(const u32 reset_address)
+static void tegra_cpu_reset_handler_set(const u32 reset_address)
 {
 	void __iomem *evp_cpu_reset =
 		IO_ADDRESS(TEGRA_EXCEPTION_VECTORS_BASE + 0x100);
@@ -36,8 +36,9 @@ static void __init tegra_cpu_reset_handler_set(const u32 reset_address)
 	u32 reg;
 
 	/*
-	 * NOTE: This must be the one and only write to the EVP CPU reset
-	 *       vector in the entire system.
+	 * NOTE: This must be the one and only writer of the EVP CPU reset
+	 *       vector in the entire system. It writes it again only after
+	 *       LP0, which resets the vector and its lock.
 	 */
 	writel(reset_address, evp_cpu_reset);
 	wmb();
@@ -53,32 +54,56 @@ static void __init tegra_cpu_reset_handler_set(const u32 reset_address)
 	wmb();
 }
 
-static void __init tegra_cpu_reset_handler_enable(void)
+static int tegra_cpu_reset_handler_install(void)
 {
 	void __iomem *iram_base = IO_ADDRESS(TEGRA_IRAM_RESET_BASE);
 	const u32 reset_address = TEGRA_IRAM_RESET_BASE +
 						tegra_cpu_reset_handler_offset;
 	int err;
 
-	BUG_ON(is_enabled);
-	BUG_ON(tegra_cpu_reset_handler_size > TEGRA_IRAM_RESET_HANDLER_SIZE);
-
 	memcpy_toio(iram_base, (void *)__tegra_cpu_reset_handler_start,
 			tegra_cpu_reset_handler_size);
 
 	err = call_firmware_op(set_cpu_boot_addr, 0, reset_address);
-	switch (err) {
-	case -ENOSYS:
+	if (err == -ENOSYS) {
 		tegra_cpu_reset_handler_set(reset_address);
-		fallthrough;
-	case 0:
-		is_enabled = true;
-		break;
-	default:
+		err = 0;
+	}
+
+	return err;
+}
+
+static void __init tegra_cpu_reset_handler_enable(void)
+{
+	int err;
+
+	BUG_ON(is_enabled);
+	BUG_ON(tegra_cpu_reset_handler_size > TEGRA_IRAM_RESET_HANDLER_SIZE);
+
+	err = tegra_cpu_reset_handler_install();
+	if (err) {
 		pr_crit("Cannot set CPU reset handler: %d\n", err);
 		BUG();
 	}
+
+	is_enabled = true;
 }
+
+#ifdef CONFIG_PM_SLEEP
+/**
+ * tegra_cpu_reset_handler_restore() - reinstall the CPU reset handler
+ *
+ * LP0 powers off the core domain: the reset handler in IRAM, the EVP CPU
+ * reset vector and its lock are lost, and the boot ROM and the warm boot
+ * code reuse IRAM. Install the handler again before any CPU goes through
+ * it (secondary CPU bring-up, CPU idle, LP1).
+ */
+void tegra_cpu_reset_handler_restore(void)
+{
+	if (is_enabled)
+		WARN_ON(tegra_cpu_reset_handler_install());
+}
+#endif
 
 void __init tegra_cpu_reset_handler_init(void)
 {
