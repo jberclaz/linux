@@ -549,7 +549,8 @@
 			spi-cs-high;
 			spi-max-frequency = <8000000>;
 
-			interrupts = <GIC_SPI 86 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-parent = <&tegra_pmc>;
+			interrupts = <18 IRQ_TYPE_LEVEL_HIGH>;
 
 			interrupt-controller;
 			#interrupt-cells = <2>;
