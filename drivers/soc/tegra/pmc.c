@@ -2613,6 +2613,12 @@ static int tegra20_pmc_wake_syscore_suspend(void *data)
 		tegra_pmc_32k_writel(pmc, level[i], offset);
 	}
 
+	for (i = 0; i < vectors; i++)
+		pr_info("LP0 dbg suspend[%u]: mask %08x level %08x latched %08x status %08x\n",
+			i, tegra_pmc_readl(pmc, tegra20_pmc_wake_reg(PMC_WAKE_MASK, i)),
+			level[i], status[i],
+			tegra_pmc_readl(pmc, tegra20_pmc_wake_reg(PMC_WAKE_STATUS, i)));
+
 	return 0;
 }
 
@@ -2622,6 +2628,14 @@ static void tegra20_pmc_wake_syscore_resume(void *data)
 	unsigned long offset;
 	u32 status[2];
 	unsigned int i;
+
+	for (i = 0; i < pmc->soc->max_wake_vectors; i++)
+		pr_info("LP0 dbg resume[%u]: status %08x mask %08x level %08x cntrl %08x scratch0 %08x\n",
+			i, tegra_pmc_readl(pmc, tegra20_pmc_wake_reg(PMC_WAKE_STATUS, i)),
+			tegra_pmc_readl(pmc, tegra20_pmc_wake_reg(PMC_WAKE_MASK, i)),
+			tegra_pmc_readl(pmc, tegra20_pmc_wake_reg(PMC_WAKE_LEVEL, i)),
+			tegra_pmc_readl(pmc, PMC_CNTRL),
+			tegra_pmc_readl(pmc, PMC_SCRATCH0));
 
 	for (i = 0; i < pmc->soc->max_wake_vectors; i++) {
 		offset = tegra20_pmc_wake_reg(PMC_WAKE_STATUS, i);
@@ -5606,6 +5620,13 @@ void tegra_pmc_exit_suspend_mode(enum tegra_suspend_mode mode)
 
 	if (mode != TEGRA_SUSPEND_LP0)
 		return;
+
+	pr_info("LP0 dbg exit: dpd_enable %08x dpd_sample %08x scratch0 %08x cntrl %08x status %08x\n",
+		tegra_pmc_readl(early_pmc, PMC_DPD_ENABLE),
+		tegra_pmc_readl(early_pmc, DPD_SAMPLE),
+		tegra_pmc_readl(early_pmc, PMC_SCRATCH0),
+		tegra_pmc_readl(early_pmc, PMC_CNTRL),
+		tegra_pmc_readl(early_pmc, PMC_WAKE_STATUS));
 
 	/*
 	 * The pads keep their latched states until the deep power down is
