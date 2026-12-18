@@ -33,6 +33,7 @@
 #include <linux/kernel.h>
 #include <linux/of_address.h>
 #include <linux/of_clk.h>
+#include <linux/moduleparam.h>
 #include <linux/of.h>
 #include <linux/of_irq.h>
 #include <linux/of_platform.h>
@@ -5541,6 +5542,14 @@ static void tegra_pmc_lp0_power_down(struct tegra_pmc *pmc)
 	pmc->lp0_vde_powered = false;
 }
 
+/* DEBUG knobs, in /sys/module/pmc/parameters/ */
+static bool lp0_dbg_cold_wake;
+module_param(lp0_dbg_cold_wake, bool, 0644);
+MODULE_PARM_DESC(lp0_dbg_cold_wake, "DEBUG: do not set the warm boot flag for LP0");
+static bool lp0_dbg_fake;
+module_param(lp0_dbg_fake, bool, 0644);
+MODULE_PARM_DESC(lp0_dbg_fake, "DEBUG: run the LP0 software path but let the hardware do LP1");
+
 void tegra_pmc_enter_suspend_mode(enum tegra_suspend_mode mode)
 {
 	unsigned long long rate = 0;
@@ -5597,8 +5606,13 @@ void tegra_pmc_enter_suspend_mode(enum tegra_suspend_mode mode)
 	 * resume address in SCRATCH41.
 	 */
 	tegra_pmc_32k_writel(early_pmc, early_pmc->lp0_vec_phys, PMC_SCRATCH1);
-	tegra_pmc_32k_writel(early_pmc, tegra_pmc_readl(early_pmc, PMC_SCRATCH0) |
-			     PMC_SCRATCH0_WARM_BOOT, PMC_SCRATCH0);
+	/* DEBUG: without the warm boot flag, a wake from LP0 is a cold boot */
+	if (lp0_dbg_cold_wake)
+		pr_info("LP0 dbg: warm boot flag not set, expect a reboot on wake\n");
+	else
+		tegra_pmc_32k_writel(early_pmc,
+				     tegra_pmc_readl(early_pmc, PMC_SCRATCH0) |
+				     PMC_SCRATCH0_WARM_BOOT, PMC_SCRATCH0);
 
 	tegra_pmc_lp0_power_up(early_pmc);
 
@@ -5607,6 +5621,11 @@ void tegra_pmc_enter_suspend_mode(enum tegra_suspend_mode mode)
 
 	/* let the core power request switch the core supply off */
 	value |= PMC_CNTRL_PWRREQ_OE | PMC_CNTRL_SIDE_EFFECT_LP0;
+	/* DEBUG: without the LP0 side effect, the hardware does LP1 */
+	if (lp0_dbg_fake) {
+		pr_info("LP0 dbg: LP0 side effect not set, hardware does LP1\n");
+		value &= ~PMC_CNTRL_SIDE_EFFECT_LP0;
+	}
 	tegra_pmc_32k_writel(early_pmc, value, PMC_CNTRL);
 }
 
