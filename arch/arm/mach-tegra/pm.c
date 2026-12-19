@@ -12,6 +12,8 @@
 #include <linux/err.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
+#include <linux/moduleparam.h>
+#include <linux/of.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/suspend.h>
@@ -341,6 +343,68 @@ static const char *lp_state[TEGRA_MAX_SUSPEND_MODE] = {
 	[TEGRA_SUSPEND_LP0] = "LP0",
 };
 
+/*
+ * DEBUG (LG P990 only): blink the camera flash LED to show how far the
+ * LP0 resume gets, after the U-Boot warm boot code's 1 and 2 blinks.
+ * The AAT1270 enable pin ENSET is GPIO PT2 and its flash trigger FLEN is
+ * GPIO PBB4: ENSET high with FLEN low is torch mode.
+ */
+static bool lp0_dbg_led = true;
+module_param(lp0_dbg_led, bool, 0644);
+MODULE_PARM_DESC(lp0_dbg_led, "DEBUG: blink the P990 flash LED on LP0 resume");
+
+#define LP0_DBG_GPIO_BASE	0x6000d000
+#define LP0_DBG_GPIO_PT		0x20c	/* bank 4, port 3 */
+#define LP0_DBG_GPIO_PBB	0x30c	/* bank 6, port 3 */
+#define LP0_DBG_GPIO_CNF	0x00
+#define LP0_DBG_GPIO_OE		0x10
+#define LP0_DBG_GPIO_OUT	0x20
+#define LP0_DBG_PT2		BIT(2)
+#define LP0_DBG_PBB4		BIT(4)
+#define LP0_DBG_TRISTATE_REG_A	0x14
+#define LP0_DBG_TRI_DTB		BIT(12)
+#define LP0_DBG_CLK_OUT_ENB_L	0x10
+#define LP0_DBG_RST_DEVICES_L	0x04
+#define LP0_DBG_GPIO_CLK	BIT(8)
+
+static void lp0_dbg_rmw(void __iomem *reg, u32 clear, u32 set)
+{
+	writel((readl(reg) & ~clear) | set, reg);
+}
+
+static void tegra_lp0_dbg_blink(unsigned int count)
+{
+	void __iomem *car = IO_ADDRESS(TEGRA_CLK_RESET_BASE);
+	void __iomem *misc = IO_ADDRESS(TEGRA_APB_MISC_BASE);
+	void __iomem *pt = IO_ADDRESS(LP0_DBG_GPIO_BASE + LP0_DBG_GPIO_PT);
+	void __iomem *pbb = IO_ADDRESS(LP0_DBG_GPIO_BASE + LP0_DBG_GPIO_PBB);
+	unsigned int i;
+
+	if (!lp0_dbg_led || !of_machine_is_compatible("lg,star"))
+		return;
+
+	lp0_dbg_rmw(car + LP0_DBG_CLK_OUT_ENB_L, 0, LP0_DBG_GPIO_CLK);
+	lp0_dbg_rmw(car + LP0_DBG_RST_DEVICES_L, LP0_DBG_GPIO_CLK, 0);
+
+	/* FLEN low, ENSET low, both as GPIO outputs */
+	lp0_dbg_rmw(pbb + LP0_DBG_GPIO_OUT, LP0_DBG_PBB4, 0);
+	lp0_dbg_rmw(pbb + LP0_DBG_GPIO_OE, 0, LP0_DBG_PBB4);
+	lp0_dbg_rmw(pbb + LP0_DBG_GPIO_CNF, 0, LP0_DBG_PBB4);
+	lp0_dbg_rmw(pt + LP0_DBG_GPIO_OUT, LP0_DBG_PT2, 0);
+	lp0_dbg_rmw(pt + LP0_DBG_GPIO_OE, 0, LP0_DBG_PT2);
+	lp0_dbg_rmw(pt + LP0_DBG_GPIO_CNF, 0, LP0_DBG_PT2);
+	lp0_dbg_rmw(misc + LP0_DBG_TRISTATE_REG_A, LP0_DBG_TRI_DTB, 0);
+
+	mdelay(1000);
+	for (i = 0; i < count; i++) {
+		lp0_dbg_rmw(pt + LP0_DBG_GPIO_OUT, 0, LP0_DBG_PT2);
+		mdelay(300);
+		lp0_dbg_rmw(pt + LP0_DBG_GPIO_OUT, LP0_DBG_PT2, 0);
+		mdelay(300);
+	}
+	mdelay(1000);
+}
+
 static int tegra_suspend_enter(suspend_state_t state)
 {
 	enum tegra_suspend_mode mode = tegra_pmc_get_suspend_mode();
@@ -378,6 +442,10 @@ static int tegra_suspend_enter(suspend_state_t state)
 
 	cpu_suspend(PHYS_OFFSET - PAGE_OFFSET, tegra_sleep_func);
 
+	/* DEBUG: 3 blinks, back in the kernel after cpu_suspend() */
+	if (mode == TEGRA_SUSPEND_LP0)
+		tegra_lp0_dbg_blink(3);
+
 	/*
 	 * Resume L2 cache if it wasn't re-enabled early during resume,
 	 * which is the case for Tegra30 that has to re-enable the cache
@@ -406,6 +474,10 @@ static int tegra_suspend_enter(suspend_state_t state)
 	local_fiq_enable();
 
 	call_firmware_op(prepare_idle, TF_PM_MODE_NONE);
+
+	/* DEBUG: 4 blinks, the LP0 exit is done, device resume comes next */
+	if (mode == TEGRA_SUSPEND_LP0)
+		tegra_lp0_dbg_blink(4);
 
 	return 0;
 }
