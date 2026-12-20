@@ -78,6 +78,7 @@
 #define CCLK_BURST_POLICY 0x20
 #define SUPER_CCLK_DIVIDER 0x24
 #define SCLK_BURST_POLICY 0x28
+#define SCLK_BURST_POLICY_SRC_MASK GENMASK(15, 0)
 #define SUPER_SCLK_DIVIDER 0x2c
 #define CLK_SYSTEM_RATE 0x30
 
@@ -1035,8 +1036,20 @@ static int tegra20_clk_suspend(void *data)
 
 static void tegra20_clk_resume(void *data)
 {
+	u32 val;
+
 	if (!tegra_pmc_is_lp0_suspend_mode())
 		return;
+
+	/*
+	 * The warm boot code runs the system clock from PLLM_OUT1, which the
+	 * restore reprograms and gates before it gets to sclk: run sclk from
+	 * clk_m until its own context is restored.
+	 */
+	val = readl_relaxed(clk_base + SCLK_BURST_POLICY);
+	val &= ~SCLK_BURST_POLICY_SRC_MASK;
+	writel_relaxed(val, clk_base + SCLK_BURST_POLICY);
+	fence_udelay(2, clk_base);
 
 	tegra_clk_lp0_resume(tegra20_clk_enb_masks,
 			     ARRAY_SIZE(tegra20_clk_enb_masks));
