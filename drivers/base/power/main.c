@@ -37,6 +37,10 @@
 #include <linux/thermal.h>
 #include <linux/timer.h>
 #include <linux/nmi.h>
+#include <linux/debugfs.h>
+#include <linux/delay.h>
+#include <linux/seq_file.h>
+#include <linux/syscore_ops.h>
 
 #include "../base.h"
 #include "power.h"
@@ -63,6 +67,67 @@ static LIST_HEAD(dpm_late_early_list);
 static LIST_HEAD(dpm_noirq_list);
 
 static DEFINE_MUTEX(dpm_list_mtx);
+
+/*
+ * DEBUG: Tegra20 LP0 bring-up. After LP0, dpm_resume() turns the LED of
+ * syscore_dbg_led on while each device after the "tegra-lp0-dbg" marker
+ * device resumes, then while cpufreq_resume(), devfreq_resume() and
+ * dpm_complete() run: a hang in step k leaves the LED on after k - 1
+ * blinks. The steps are listed in /sys/kernel/debug/lp0_dpm_list.
+ */
+#define DPM_DBG_MARKER "tegra-lp0-dbg"
+
+static bool dpm_dbg_led_on(bool active)
+{
+	if (!active || !syscore_dbg_led)
+		return false;
+
+	syscore_dbg_led(true);
+	mdelay(300);
+
+	return true;
+}
+
+static void dpm_dbg_led_off(bool on)
+{
+	if (!on)
+		return;
+
+	syscore_dbg_led(false);
+	mdelay(300);
+}
+
+static int dpm_dbg_list_show(struct seq_file *m, void *unused)
+{
+	struct device *dev;
+	bool past = false;
+	int k = 0;
+
+	mutex_lock(&dpm_list_mtx);
+	list_for_each_entry(dev, &dpm_list, power.entry) {
+		if (past)
+			seq_printf(m, "%d %s %s\n", ++k, dev_driver_string(dev),
+				   dev_name(dev));
+		else if (!strcmp(dev_name(dev), DPM_DBG_MARKER))
+			past = true;
+	}
+	mutex_unlock(&dpm_list_mtx);
+
+	seq_printf(m, "%d cpufreq_resume\n", ++k);
+	seq_printf(m, "%d devfreq_resume\n", ++k);
+	seq_printf(m, "%d dpm_complete\n", ++k);
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(dpm_dbg_list);
+
+static int __init dpm_dbg_init(void)
+{
+	debugfs_create_file("lp0_dpm_list", 0444, NULL, NULL,
+			    &dpm_dbg_list_fops);
+	return 0;
+}
+late_initcall(dpm_dbg_init);
 static pm_message_t pm_transition;
 
 static DEFINE_MUTEX(async_wip_mtx);
@@ -1235,11 +1300,16 @@ void dpm_resume(pm_message_t state)
 {
 	struct device *dev;
 	ktime_t starttime = ktime_get();
+	bool dbg_past = false, led;
 
 	trace_suspend_resume(TPS("dpm_resume"), state.event, true);
 
 	pm_transition = state;
 	async_error = 0;
+
+	/* DEBUG: one device at a time, so the LED steps follow the list */
+	if (syscore_dbg_led)
+		pm_async_enabled = 0;
 
 	mutex_lock(&dpm_list_mtx);
 
@@ -1258,11 +1328,17 @@ void dpm_resume(pm_message_t state)
 		list_move_tail(&dev->power.entry, &dpm_prepared_list);
 
 		if (!dpm_async_fn(dev, async_resume)) {
+			bool led;
+
 			get_device(dev);
 
 			mutex_unlock(&dpm_list_mtx);
 
+			led = dpm_dbg_led_on(dbg_past);
 			device_resume(dev, state, false);
+			dpm_dbg_led_off(led);
+			if (!strcmp(dev_name(dev), DPM_DBG_MARKER))
+				dbg_past = true;
 
 			put_device(dev);
 
@@ -1275,8 +1351,12 @@ void dpm_resume(pm_message_t state)
 	if (READ_ONCE(async_error))
 		dpm_save_failed_step(SUSPEND_RESUME);
 
+	led = dpm_dbg_led_on(dbg_past);
 	cpufreq_resume();
+	dpm_dbg_led_off(led);
+	led = dpm_dbg_led_on(dbg_past);
 	devfreq_resume();
+	dpm_dbg_led_off(led);
 	trace_suspend_resume(TPS("dpm_resume"), state.event, false);
 }
 
@@ -1381,9 +1461,13 @@ void dpm_complete(pm_message_t state)
  */
 void dpm_resume_end(pm_message_t state)
 {
+	bool led;
+
 	dpm_resume(state);
 	pm_restore_gfp_mask();
+	led = dpm_dbg_led_on(true);
 	dpm_complete(state);
+	dpm_dbg_led_off(led);
 }
 EXPORT_SYMBOL_GPL(dpm_resume_end);
 
