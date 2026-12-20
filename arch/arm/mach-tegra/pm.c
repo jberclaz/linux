@@ -515,7 +515,10 @@ static const struct platform_suspend_ops tegra_suspend_ops = {
  *      (non-boot CPUs are back online by then)
  *  7 = resume_early of that device
  *  8 = resume of that device
- *  9 = PM_POST_SUSPEND notifier, tasks thawed, userspace runs next
+ *  after the per-device steps of dpm_resume() (drivers/base/power/main.c),
+ *  kernel/power/suspend.c shows: 2 = device resume done, 3 = console
+ *  resumed, 4 = tasks thawed, 5 = filesystems thawed
+ *  9 = PM_POST_SUSPEND notifier, userspace runs next
  */
 static void tegra_lp0_dbg_mark(unsigned int count)
 {
@@ -585,6 +588,7 @@ static int __init tegra_lp0_dbg_init(void)
 		return 0;
 
 	syscore_dbg_led = tegra_lp0_dbg_syscore_led;
+	pm_dbg_mark = tegra_lp0_dbg_mark;
 	register_pm_notifier(&tegra_lp0_dbg_pm_nb);
 
 	err = platform_driver_register(&tegra_lp0_dbg_driver);

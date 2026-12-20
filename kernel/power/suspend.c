@@ -501,6 +501,20 @@ static int suspend_enter(suspend_state_t state, bool *wakeup)
 	return error;
 }
 
+/*
+ * DEBUG: Tegra20 LP0 bring-up LED groups after the device resume:
+ * 2 = dpm_resume_end() done, 3 = console_resume_all() done,
+ * 4 = tasks thawed, 5 = filesystems thawed.
+ */
+void (*pm_dbg_mark)(unsigned int count);
+EXPORT_SYMBOL_GPL(pm_dbg_mark);
+
+static void pm_dbg_mark_step(unsigned int count)
+{
+	if (pm_dbg_mark)
+		pm_dbg_mark(count);
+}
+
 /**
  * suspend_devices_and_enter - Suspend devices and enter system sleep state.
  * @state: System sleep state to enter.
@@ -540,10 +554,12 @@ int suspend_devices_and_enter(suspend_state_t state)
  Resume_devices:
 	suspend_test_start();
 	dpm_resume_end(PMSG_RESUME);
+	pm_dbg_mark_step(2);
 	suspend_test_finish("resume devices");
 	trace_suspend_resume(TPS("console_resume_all"), state, true);
 	console_resume_all();
 	trace_suspend_resume(TPS("console_resume_all"), state, false);
+	pm_dbg_mark_step(3);
 
  Close:
 	platform_resume_end(state);
@@ -564,7 +580,9 @@ int suspend_devices_and_enter(suspend_state_t state)
 static void suspend_finish(void)
 {
 	suspend_thaw_processes();
+	pm_dbg_mark_step(4);
 	filesystems_thaw();
+	pm_dbg_mark_step(5);
 	pm_notifier_call_chain(PM_POST_SUSPEND);
 	pm_restore_console();
 }
