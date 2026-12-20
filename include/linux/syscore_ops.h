@@ -30,4 +30,7 @@ extern void syscore_resume(void);
 #endif
 extern void syscore_shutdown(void);
 
+/* DEBUG: Tegra20 LP0 bring-up LED hook */
+extern void (*syscore_dbg_led)(bool on);
+
 #endif

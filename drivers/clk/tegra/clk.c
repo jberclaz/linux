@@ -7,6 +7,7 @@
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/delay.h>
+#include <linux/syscore_ops.h>
 #include <linux/io.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
@@ -237,6 +238,21 @@ void tegra_clk_lp0_suspend(void)
 	tegra_clk_periph_suspend();
 }
 
+/*
+ * DEBUG: the LED is on while syscore_resume() runs this; a dip (off, on)
+ * after each step shows how far the clock restore gets.
+ */
+static void tegra_clk_lp0_dbg_dip(void)
+{
+	if (!syscore_dbg_led)
+		return;
+
+	syscore_dbg_led(false);
+	mdelay(300);
+	syscore_dbg_led(true);
+	mdelay(300);
+}
+
 /**
  * tegra_clk_lp0_resume() - restore the clock state after LP0
  * @enb_masks: peripheral clocks that may be enabled, one mask per bank from L
@@ -251,6 +267,7 @@ void tegra_clk_lp0_resume(const u32 *enb_masks, unsigned int num_masks)
 	unsigned int i;
 
 	tegra_clk_osc_resume(clk_base);
+	tegra_clk_lp0_dbg_dip();	/* 1 */
 
 	writel_relaxed(misc_clk_enb_ctx, clk_base + MISC_CLK_ENB);
 	writel_relaxed(clk_mask_arm_ctx, clk_base + CLK_MASK_ARM);
@@ -262,6 +279,7 @@ void tegra_clk_lp0_resume(const u32 *enb_masks, unsigned int num_masks)
 	writel_relaxed(sclk_div_ctx, clk_base + SUPER_SCLK_DIVIDER);
 	writel_relaxed(sys_rate_ctx, clk_base + SYSTEM_CLK_RATE);
 	fence_udelay(2, clk_base);
+	tegra_clk_lp0_dbg_dip();	/* 2 */
 
 	/*
 	 * Enable the peripheral clocks before restoring their sources and
@@ -270,12 +288,15 @@ void tegra_clk_lp0_resume(const u32 *enb_masks, unsigned int num_masks)
 	for (i = 0; i < num_masks && i < periph_banks; i++)
 		writel_relaxed(enb_masks[i], clk_base + periph_regs[i].enb_reg);
 	fence_udelay(2, clk_base);
+	tegra_clk_lp0_dbg_dip();	/* 3 */
 
 	/* PLLs, PLL outputs, system and peripheral clocks */
 	clk_restore_context();
+	tegra_clk_lp0_dbg_dip();	/* 4 */
 
 	/* enable and reset state of the peripherals */
 	tegra_clk_periph_resume();
+	tegra_clk_lp0_dbg_dip();	/* 5 */
 }
 
 static int tegra_clk_periph_ctx_init(int banks)

@@ -377,34 +377,45 @@ static void lp0_dbg_rmw(void __iomem *reg, u32 clear, u32 set)
 /* set when the last suspend was LP0, for the markers after blink 4 */
 static bool lp0_dbg_after_lp0;
 
-static void tegra_lp0_dbg_blink(unsigned int count)
+static bool tegra_lp0_dbg_enabled(void)
+{
+	return lp0_dbg_led && of_machine_is_compatible("lg,star");
+}
+
+/* FLEN low, ENSET as requested, both as GPIO outputs */
+static void tegra_lp0_dbg_led_set(bool on)
 {
 	void __iomem *car = IO_ADDRESS(TEGRA_CLK_RESET_BASE);
 	void __iomem *misc = IO_ADDRESS(TEGRA_APB_MISC_BASE);
 	void __iomem *pt = IO_ADDRESS(LP0_DBG_GPIO_BASE + LP0_DBG_GPIO_PT);
 	void __iomem *pbb = IO_ADDRESS(LP0_DBG_GPIO_BASE + LP0_DBG_GPIO_PBB);
-	unsigned int i;
-
-	if (!lp0_dbg_led || !of_machine_is_compatible("lg,star"))
-		return;
 
 	lp0_dbg_rmw(car + LP0_DBG_CLK_OUT_ENB_L, 0, LP0_DBG_GPIO_CLK);
 	lp0_dbg_rmw(car + LP0_DBG_RST_DEVICES_L, LP0_DBG_GPIO_CLK, 0);
 
-	/* FLEN low, ENSET low, both as GPIO outputs */
 	lp0_dbg_rmw(pbb + LP0_DBG_GPIO_OUT, LP0_DBG_PBB4, 0);
 	lp0_dbg_rmw(pbb + LP0_DBG_GPIO_OE, 0, LP0_DBG_PBB4);
 	lp0_dbg_rmw(pbb + LP0_DBG_GPIO_CNF, 0, LP0_DBG_PBB4);
-	lp0_dbg_rmw(pt + LP0_DBG_GPIO_OUT, LP0_DBG_PT2, 0);
+	lp0_dbg_rmw(pt + LP0_DBG_GPIO_OUT, on ? 0 : LP0_DBG_PT2,
+		    on ? LP0_DBG_PT2 : 0);
 	lp0_dbg_rmw(pt + LP0_DBG_GPIO_OE, 0, LP0_DBG_PT2);
 	lp0_dbg_rmw(pt + LP0_DBG_GPIO_CNF, 0, LP0_DBG_PT2);
 	lp0_dbg_rmw(misc + LP0_DBG_TRISTATE_REG_A, LP0_DBG_TRI_DTB, 0);
+}
 
+static void tegra_lp0_dbg_blink(unsigned int count)
+{
+	unsigned int i;
+
+	if (!tegra_lp0_dbg_enabled())
+		return;
+
+	tegra_lp0_dbg_led_set(false);
 	mdelay(1000);
 	for (i = 0; i < count; i++) {
-		lp0_dbg_rmw(pt + LP0_DBG_GPIO_OUT, 0, LP0_DBG_PT2);
+		tegra_lp0_dbg_led_set(true);
 		mdelay(300);
-		lp0_dbg_rmw(pt + LP0_DBG_GPIO_OUT, LP0_DBG_PT2, 0);
+		tegra_lp0_dbg_led_set(false);
 		mdelay(300);
 	}
 	mdelay(1000);
@@ -496,7 +507,10 @@ static const struct platform_suspend_ops tegra_suspend_ops = {
 
 /*
  * DEBUG: markers for the generic resume after tegra_suspend_enter():
- *  5 = all syscore resume callbacks done (clocks, PMC, ...)
+ *  syscore_resume(): one blink per callback, LED on while it runs, so a
+ *      hang in callback k leaves the LED on after k - 1 blinks (the list
+ *      is in dmesg: "syscore dbg: resume k = ..."); the clock restore
+ *      dips the LED (off, on) after each of its steps
  *  6 = resume_noirq of a device registered at late_initcall_sync time
  *      (non-boot CPUs are back online by then)
  *  7 = resume_early of that device
@@ -509,18 +523,12 @@ static void tegra_lp0_dbg_mark(unsigned int count)
 		tegra_lp0_dbg_blink(count);
 }
 
-static void tegra_lp0_dbg_syscore_resume(void *data)
+/* syscore_resume(): LED on while each callback runs, after LP0 only */
+static void tegra_lp0_dbg_syscore_led(bool on)
 {
-	tegra_lp0_dbg_mark(5);
+	if (lp0_dbg_after_lp0 && tegra_lp0_dbg_enabled())
+		tegra_lp0_dbg_led_set(on);
 }
-
-static const struct syscore_ops tegra_lp0_dbg_syscore_ops = {
-	.resume = tegra_lp0_dbg_syscore_resume,
-};
-
-static struct syscore tegra_lp0_dbg_syscore = {
-	.ops = &tegra_lp0_dbg_syscore_ops,
-};
 
 static int tegra_lp0_dbg_resume_noirq(struct device *dev)
 {
@@ -576,8 +584,7 @@ static int __init tegra_lp0_dbg_init(void)
 	if (!of_machine_is_compatible("lg,star"))
 		return 0;
 
-	/* registered last, so resumed after the other syscore users */
-	register_syscore(&tegra_lp0_dbg_syscore);
+	syscore_dbg_led = tegra_lp0_dbg_syscore_led;
 	register_pm_notifier(&tegra_lp0_dbg_pm_nb);
 
 	err = platform_driver_register(&tegra_lp0_dbg_driver);
