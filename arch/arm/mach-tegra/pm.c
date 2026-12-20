@@ -14,9 +14,11 @@
 #include <linux/kernel.h>
 #include <linux/moduleparam.h>
 #include <linux/of.h>
+#include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/suspend.h>
+#include <linux/syscore_ops.h>
 
 #include <linux/firmware/trusted_foundations.h>
 
@@ -372,6 +374,9 @@ static void lp0_dbg_rmw(void __iomem *reg, u32 clear, u32 set)
 	writel((readl(reg) & ~clear) | set, reg);
 }
 
+/* set when the last suspend was LP0, for the markers after blink 4 */
+static bool lp0_dbg_after_lp0;
+
 static void tegra_lp0_dbg_blink(unsigned int count)
 {
 	void __iomem *car = IO_ADDRESS(TEGRA_CLK_RESET_BASE);
@@ -443,8 +448,10 @@ static int tegra_suspend_enter(suspend_state_t state)
 	cpu_suspend(PHYS_OFFSET - PAGE_OFFSET, tegra_sleep_func);
 
 	/* DEBUG: 3 blinks, back in the kernel after cpu_suspend() */
-	if (mode == TEGRA_SUSPEND_LP0)
+	if (mode == TEGRA_SUSPEND_LP0) {
+		lp0_dbg_after_lp0 = true;
 		tegra_lp0_dbg_blink(3);
+	}
 
 	/*
 	 * Resume L2 cache if it wasn't re-enabled early during resume,
@@ -486,6 +493,106 @@ static const struct platform_suspend_ops tegra_suspend_ops = {
 	.valid		= suspend_valid_only_mem,
 	.enter		= tegra_suspend_enter,
 };
+
+/*
+ * DEBUG: markers for the generic resume after tegra_suspend_enter():
+ *  5 = all syscore resume callbacks done (clocks, PMC, ...)
+ *  6 = resume_noirq of a device registered at late_initcall_sync time
+ *      (non-boot CPUs are back online by then)
+ *  7 = resume_early of that device
+ *  8 = resume of that device
+ *  9 = PM_POST_SUSPEND notifier, tasks thawed, userspace runs next
+ */
+static void tegra_lp0_dbg_mark(unsigned int count)
+{
+	if (lp0_dbg_after_lp0)
+		tegra_lp0_dbg_blink(count);
+}
+
+static void tegra_lp0_dbg_syscore_resume(void *data)
+{
+	tegra_lp0_dbg_mark(5);
+}
+
+static const struct syscore_ops tegra_lp0_dbg_syscore_ops = {
+	.resume = tegra_lp0_dbg_syscore_resume,
+};
+
+static struct syscore tegra_lp0_dbg_syscore = {
+	.ops = &tegra_lp0_dbg_syscore_ops,
+};
+
+static int tegra_lp0_dbg_resume_noirq(struct device *dev)
+{
+	tegra_lp0_dbg_mark(6);
+	return 0;
+}
+
+static int tegra_lp0_dbg_resume_early(struct device *dev)
+{
+	tegra_lp0_dbg_mark(7);
+	return 0;
+}
+
+static int tegra_lp0_dbg_resume(struct device *dev)
+{
+	tegra_lp0_dbg_mark(8);
+	return 0;
+}
+
+static const struct dev_pm_ops tegra_lp0_dbg_pm_ops = {
+	.resume_noirq = tegra_lp0_dbg_resume_noirq,
+	.resume_early = tegra_lp0_dbg_resume_early,
+	.resume = tegra_lp0_dbg_resume,
+};
+
+static struct platform_driver tegra_lp0_dbg_driver = {
+	.driver = {
+		.name = "tegra-lp0-dbg",
+		.pm = &tegra_lp0_dbg_pm_ops,
+	},
+};
+
+static int tegra_lp0_dbg_pm_notify(struct notifier_block *nb,
+				   unsigned long action, void *data)
+{
+	if (action == PM_POST_SUSPEND) {
+		tegra_lp0_dbg_mark(9);
+		lp0_dbg_after_lp0 = false;
+	}
+
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block tegra_lp0_dbg_pm_nb = {
+	.notifier_call = tegra_lp0_dbg_pm_notify,
+};
+
+static int __init tegra_lp0_dbg_init(void)
+{
+	struct platform_device *pdev;
+	int err;
+
+	if (!of_machine_is_compatible("lg,star"))
+		return 0;
+
+	/* registered last, so resumed after the other syscore users */
+	register_syscore(&tegra_lp0_dbg_syscore);
+	register_pm_notifier(&tegra_lp0_dbg_pm_nb);
+
+	err = platform_driver_register(&tegra_lp0_dbg_driver);
+	if (err)
+		return err;
+
+	pdev = platform_device_register_simple("tegra-lp0-dbg", -1, NULL, 0);
+	if (IS_ERR(pdev)) {
+		platform_driver_unregister(&tegra_lp0_dbg_driver);
+		return PTR_ERR(pdev);
+	}
+
+	return 0;
+}
+late_initcall_sync(tegra_lp0_dbg_init);
 
 void tegra_pm_init_suspend(void)
 {
