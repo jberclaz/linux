@@ -3386,6 +3386,13 @@ static int tegra_pmc_probe(struct platform_device *pdev)
 	if (pmc->soc->num_powergates)
 		debugfs_create_file("powergate", 0444, NULL, pmc, &powergate_fops);
 
+	/*
+	 * The PMC data is freed if the probe fails, for example when it is
+	 * deferred: register the syscore callbacks only once it cannot fail.
+	 */
+	if (pmc->syscore.ops)
+		register_syscore(&pmc->syscore);
+
 	return 0;
 
 cleanup_powergates:
@@ -3647,7 +3654,6 @@ static void tegra20_pmc_init_wake(struct tegra_pmc *pmc)
 
 	pmc->syscore.ops = &tegra20_pmc_wake_syscore_ops;
 	pmc->syscore.data = pmc;
-	register_syscore(&pmc->syscore);
 }
 
 /* the wake events of NVIDIA's Tegra20 kernel (wakeups-t2.c), without USB */
@@ -4425,7 +4431,6 @@ static void tegra186_pmc_init(struct tegra_pmc *pmc)
 {
 	pmc->syscore.ops = &tegra186_pmc_wake_syscore_ops;
 	pmc->syscore.data = pmc;
-	register_syscore(&pmc->syscore);
 }
 
 static void tegra186_pmc_setup_irq_polarity(struct tegra_pmc *pmc,
