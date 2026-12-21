@@ -609,7 +609,7 @@ static const struct irq_chip tegra_gpio_irq_chip = {
 	.flags			= IRQCHIP_IMMUTABLE,
 };
 
-static const struct irq_chip tegra_gpio_pmc_irq_chip = {
+static const struct irq_chip tegra210_gpio_irq_chip = {
 	.irq_shutdown		= tegra_gpio_irq_shutdown,
 	.irq_ack		= tegra_gpio_irq_ack,
 	.irq_mask		= tegra_gpio_irq_mask,
@@ -671,11 +671,16 @@ static const struct dev_pm_ops tegra_gpio_pm_ops = {
 	SET_NOIRQ_SYSTEM_SLEEP_PM_OPS(tegra_gpio_suspend, tegra_gpio_resume)
 };
 
+/*
+ * The GPIO wake events of the Tegra20 to Tegra114 PMC have no parent
+ * interrupt, and the controller sets the CPU affinity per bank only: give
+ * their GPIO interrupts no affinity callback, which could only fail.
+ */
 static const struct of_device_id tegra_pmc_of_match[] = {
-	{ .compatible = "nvidia,tegra20-pmc" },
-	{ .compatible = "nvidia,tegra30-pmc" },
-	{ .compatible = "nvidia,tegra114-pmc" },
-	{ .compatible = "nvidia,tegra210-pmc" },
+	{ .compatible = "nvidia,tegra20-pmc", .data = &tegra_gpio_irq_chip },
+	{ .compatible = "nvidia,tegra30-pmc", .data = &tegra_gpio_irq_chip },
+	{ .compatible = "nvidia,tegra114-pmc", .data = &tegra_gpio_irq_chip },
+	{ .compatible = "nvidia,tegra210-pmc", .data = &tegra210_gpio_irq_chip },
 	{ /* sentinel */ }
 };
 
@@ -725,6 +730,7 @@ static int tegra_gpio_link_pinctrl(struct tegra_gpio_info *tgi)
 
 static int tegra_gpio_probe(struct platform_device *pdev)
 {
+	const struct of_device_id *match;
 	struct tegra_gpio_bank *bank;
 	struct tegra_gpio_info *tgi;
 	struct gpio_irq_chip *irq;
@@ -807,7 +813,7 @@ static int tegra_gpio_probe(struct platform_device *pdev)
 	 * The PMC wakes the system from deep sleep: make it the parent, so
 	 * that the wake setting of a GPIO interrupt reaches its wake event.
 	 */
-	np = of_find_matching_node(NULL, tegra_pmc_of_match);
+	np = of_find_matching_node_and_match(NULL, tegra_pmc_of_match, &match);
 	if (np) {
 		irq->parent_domain = irq_find_host(np);
 		of_node_put(np);
@@ -815,7 +821,7 @@ static int tegra_gpio_probe(struct platform_device *pdev)
 		if (!irq->parent_domain)
 			return -EPROBE_DEFER;
 
-		gpio_irq_chip_set_chip(irq, &tegra_gpio_pmc_irq_chip);
+		gpio_irq_chip_set_chip(irq, match->data);
 	} else {
 		gpio_irq_chip_set_chip(irq, &tegra_gpio_irq_chip);
 	}
